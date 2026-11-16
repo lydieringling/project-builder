@@ -6,10 +6,11 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"github.com/jackc/pgx/v5"
-	"github.com/myonku/project-builder/internal/platform"
 	"os"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/myonku/project-builder/internal/platform"
 )
 
 func main() {
@@ -36,8 +37,8 @@ func run() error {
 	defer db.Close(ctx)
 	var version int
 	var dirty bool
-	if err = db.QueryRow(ctx, `SELECT version,dirty FROM schema_migrations`).Scan(&version, &dirty); err != nil || version != 12 || dirty {
-		return fmt.Errorf("apply migration 12 first: version=%d dirty=%v error=%v", version, dirty, err)
+	if err = db.QueryRow(ctx, `SELECT version,dirty FROM schema_migrations`).Scan(&version, &dirty); err != nil || version != 13 || dirty {
+		return fmt.Errorf("apply migration 13 first: version=%d dirty=%v error=%v", version, dirty, err)
 	}
 	var existing string
 	err = db.QueryRow(ctx, `SELECT id FROM groups WHERE description='worklane-p04-demo-v2' LIMIT 1`).Scan(&existing)
@@ -136,9 +137,10 @@ func run() error {
 		for i, action := range actions {
 			status := []string{"completed", "in_progress", "not_started", "in_progress", "completed", "cancelled"}[i%6]
 			progress := 0
-			if status == "completed" {
+			switch status {
+			case "completed":
 				progress = 100
-			} else if status == "in_progress" {
+			case "in_progress":
 				progress = 25 + i*5
 			}
 			due := []int{-5, -2, 0, 1, 3, 5, 7, 9, 12, 18, 25, 35}[i]
