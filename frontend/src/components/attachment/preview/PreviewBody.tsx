@@ -4,13 +4,11 @@ import Box from '@mui/material/Box';
 import CircularProgress from '@mui/material/CircularProgress';
 import MenuItem from '@mui/material/MenuItem';
 import Stack from '@mui/material/Stack';
-import Table from '@mui/material/Table';
-import TableBody from '@mui/material/TableBody';
-import TableCell from '@mui/material/TableCell';
-import TableRow from '@mui/material/TableRow';
 import TextField from '@mui/material/TextField';
+import type { GridColDef } from '@mui/x-data-grid';
+import LocalDataGrid from '@/components/common/LocalDataGrid';
 import { decodeText, imageMime, OFFICE_PREVIEW_BYTES, TEXT_CHARACTERS, TEXT_PREVIEW_BYTES } from './formats';
-import type { OfficeResult, PreviewKind } from './formats';
+import type { OfficeResult, PreviewKind, PreviewSheet } from './formats';
 const PdfPreview = React.lazy(() => import('./PdfPreview'));
 const loading = <Box sx={{ p: 3, textAlign: 'center' }}><CircularProgress size={28} aria-label="正在准备预览" /></Box>;
 
@@ -30,6 +28,34 @@ function Picture({ blob, name }: { blob: Blob; name: string }) {
 function TextPreview({ text }: { text: string }) {
   return <Box component="pre" sx={{ m: 0, p: 2, overflow: 'auto', flex: 1, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 14, fontFamily: 'monospace' }}>{text || '（文件中没有可展示的文字）'}</Box>;
 }
+interface SheetRow {
+  id: number;
+  cells: string[];
+}
+
+function SheetPreview({ sheet }: { sheet: PreviewSheet }) {
+  const rows = React.useMemo(() => sheet.rows.map((cells, index) => ({ id: index + 1, cells })), [sheet]);
+  const columns = React.useMemo<GridColDef<SheetRow>[]>(() => {
+    const count = sheet.rows.reduce((max, row) => Math.max(max, row.length), 0);
+    return [
+      {
+        field: 'id', headerName: '行号', width: 60, sortable: false, filterable: false,
+        hideable: false, disableExport: true, getApplyQuickFilterFn: () => null,
+      },
+      ...Array.from({ length: count }, (_, index): GridColDef<SheetRow> => ({
+        field: String.fromCharCode(65 + index),
+        width: 160,
+        sortable: false,
+        valueGetter: (_value, row) => row.cells[index] ?? '',
+      })),
+    ];
+  }, [sheet]);
+
+  return <LocalDataGrid rows={rows} columns={columns} aria-label={sheet.name}
+    hideFooter disableRowSelectionOnClick getRowHeight={() => 'auto'}
+    sx={{ border: 0, '& .MuiDataGrid-cell': { py: 0.75, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }} />;
+}
+
 function ParsedPreview({ blob, kind }: { blob: Blob; kind: 'text' | 'docx' | 'xlsx' }) {
   const [result, setResult] = React.useState<OfficeResult | null>(null);
   const [sheetIndex, setSheetIndex] = React.useState(0);
@@ -76,12 +102,9 @@ function ParsedPreview({ blob, kind }: { blob: Blob; kind: 'text' | 'docx' | 'xl
       {result.sheets.map((item, i) => <MenuItem key={i} value={i}>{item.name}</MenuItem>)}
       {!sheet && <MenuItem value={0}>无工作表</MenuItem>}
     </TextField>
-    <Box sx={{ flex: 1, overflow: 'auto' }}>
-      {sheet?.rows.length ? <Table size="small" aria-label={sheet.name}><TableBody>
-        {sheet.rows.map((row, i) => <TableRow key={i}><TableCell component="th" scope="row" sx={{ width: 40, color: 'text.secondary' }}>{i + 1}</TableCell>
-          {row.map((cell, j) => <TableCell key={j} sx={{ minWidth: 100, maxWidth: 320, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{cell}</TableCell>)}
-        </TableRow>)}
-      </TableBody></Table> : <Alert severity="info">该工作表没有可展示的内容。</Alert>}
+    <Box sx={{ flex: 1, minHeight: 0, minWidth: 0 }}>
+      {sheet?.rows.length ? <SheetPreview key={sheetIndex} sheet={sheet} />
+        : <Alert severity="info">该工作表没有可展示的内容。</Alert>}
     </Box>
   </Stack>;
 }

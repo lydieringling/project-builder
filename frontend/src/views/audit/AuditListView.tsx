@@ -28,9 +28,8 @@ import RefreshIcon from '@mui/icons-material/Refresh';
 import RestartAltIcon from '@mui/icons-material/RestartAlt';
 import SearchIcon from '@mui/icons-material/Search';
 import VisibilityIcon from '@mui/icons-material/Visibility';
-import { DataGrid } from '@mui/x-data-grid';
 import type { GridColDef, GridRenderCellParams } from '@mui/x-data-grid';
-import { zhCN } from '@mui/x-data-grid/locales';
+import LocalDataGrid from '@/components/common/LocalDataGrid';
 import { DateTimePicker } from '@mui/x-date-pickers/DateTimePicker';
 import { queryAudit } from '@/api/audit';
 import CellText from '@/components/common/CellText';
@@ -217,18 +216,20 @@ export default function AuditListView() {
       },
       {
         field: 'action',
+        valueGetter: (_value, row) => auditActionMeta(row.action).label,
         headerName: '动作',
         width: 130,
-        renderCell: (params: GridRenderCellParams<AuditRecord, AuditAction>) => {
+        renderCell: (params: GridRenderCellParams<AuditRecord>) => {
           const meta = auditActionMeta(params.row.action);
           return <StatusTag label={meta.label} tone={meta.tone} />;
         },
       },
       {
         field: 'object_type',
+        valueGetter: (_value, row) => auditObjectTypeLabel(row.object_type),
         headerName: '对象类型',
         width: 110,
-        renderCell: (params: GridRenderCellParams<AuditRecord, AuditObjectType>) => (
+        renderCell: (params: GridRenderCellParams<AuditRecord>) => (
           <StatusTag label={auditObjectTypeLabel(params.row.object_type)} variant="outlined" />
         ),
       },
@@ -255,6 +256,7 @@ export default function AuditListView() {
       },
       {
         field: 'changes',
+        valueGetter: (_value, row) => summarizeAuditChanges(row.changes),
         headerName: '变更摘要',
         flex: 1,
         minWidth: 220,
@@ -484,21 +486,18 @@ export default function AuditListView() {
             scrollbarGutter: 'stable',
           }}
         >
-          <DataGrid<AuditRecord>
+          <LocalDataGrid<AuditRecord>
             rows={rows}
             columns={columns}
             getRowId={(row) => row.id}
             loading={loading}
-            paginationMode="server"
             sortingMode="server"
-            filterMode="server"
             rowCount={rowCount}
             paginationModel={paginationModel}
             onPaginationModelChange={onPaginationModelChange}
             pageSizeOptions={[10, 20, 50, 100]}
             sortModel={sortModel}
             onSortModelChange={onSortModelChange}
-            disableColumnFilter
             disableRowSelectionOnClick
             onRowClick={(params) => setSelected(params.row)}
             initialState={{
@@ -508,7 +507,6 @@ export default function AuditListView() {
               },
             }}
             slots={{ noRowsOverlay: NoAuditRows }}
-            localeText={zhCN.components.MuiDataGrid.defaultProps.localeText}
             sx={{
               border: 0,
               flex: 1,

@@ -10,8 +10,8 @@ import Stack from '@mui/material/Stack';
 import Typography from '@mui/material/Typography';
 import CloseIcon from '@mui/icons-material/Close';
 import RefreshIcon from '@mui/icons-material/Refresh';
-import { DataGrid, type GridColDef } from '@mui/x-data-grid';
-import { zhCN } from '@mui/x-data-grid/locales';
+import { type GridColDef } from '@mui/x-data-grid';
+import LocalDataGrid from '@/components/common/LocalDataGrid';
 import { getGroup, queryGroupMembers } from '@/api/groups';
 import UserAvatar from '@/components/common/UserAvatar';
 import StatusTag from '@/components/common/StatusTag';
@@ -60,7 +60,9 @@ export default function JoinedGroupDrawer({ groupId, onClose }: { groupId: strin
     },
     { field: 'username', headerName: '用户名', width: 140, renderCell: textCell<GroupMember>() },
     { field: 'email', headerName: '邮箱', minWidth: 200, flex: 1, sortable: false, renderCell: textCell<GroupMember>() },
-    { field: 'role', headerName: '角色', width: 120, renderCell: ({ row }) => <StatusTag label={row.user_id === group?.owner_id ? '所有者' : groupMemberRoleMeta(row.role).label} tone={row.user_id === group?.owner_id ? 'primary' : groupMemberRoleMeta(row.role).tone} /> },
+    { field: 'role', headerName: '角色', width: 120,
+      valueGetter: (_value, row) => row.user_id === group?.owner_id ? '所有者' : groupMemberRoleMeta(row.role).label,
+      renderCell: ({ row, value }) => <StatusTag label={value} tone={row.user_id === group?.owner_id ? 'primary' : groupMemberRoleMeta(row.role).tone} /> },
     { field: 'joined_at', headerName: '加入时间', width: 180, renderCell: ({ row }) => <span>{formatForDisplay(row.joined_at, timezone)}</span> },
   ];
   return <Drawer open anchor="right" onClose={onClose} slotProps={{ paper: { sx: {
@@ -88,11 +90,10 @@ export default function JoinedGroupDrawer({ groupId, onClose }: { groupId: strin
           <Typography variant="subtitle1" component="h3">成员 · {members.rowCount} 人</Typography>
           {members.error && <Alert severity="error" action={<Button color="inherit" onClick={members.reload}>重试</Button>}>{describeApiError(members.error)}</Alert>}
           <Box sx={{ height: 460, minWidth: 0 }}>
-            <DataGrid rows={members.rows} columns={columns} loading={members.loading} rowCount={members.rowCount}
-              paginationMode="server" sortingMode="server" filterMode="server" paginationModel={members.paginationModel}
+            <LocalDataGrid rows={members.rows} columns={columns} loading={members.loading} rowCount={members.rowCount}
+              sortingMode="server" paginationModel={members.paginationModel}
               onPaginationModelChange={members.onPaginationModelChange} sortModel={members.sortModel} onSortModelChange={members.onSortModelChange}
-              pageSizeOptions={[10, 20, 50]} disableColumnFilter disableRowSelectionOnClick
-              localeText={zhCN.components.MuiDataGrid.defaultProps.localeText} />
+              pageSizeOptions={[10, 20, 50]} disableRowSelectionOnClick />
           </Box>
         </Stack>}
       </Box>

@@ -121,10 +121,18 @@ try {
  for(const [name,condition] of [
   ['sample.pdf',"!!document.querySelector('canvas[aria-label]')?.width && !document.querySelector('[aria-label=\"正在显示 PDF\"]')"],
   ['sample.docx',"document.querySelector('pre')?.textContent.includes('DOCX 文字预览')"],
-  ['sample.xlsx',"document.querySelector('table')?.textContent.includes('工作表一')"],
+  ['sample.xlsx',"document.querySelector('[role=grid][aria-label=计划]')?.textContent.includes('工作表一')"],
   ['unsafe.html',"document.body.innerText.includes('暂不支持此格式')"],
  ]) {
   await send('Page.navigate',{url:origin+'/attachments/'+ids[name]+'/preview'}); await until(condition);
+  if (name === 'sample.xlsx') {
+   await evaluate('document.querySelector(\'.MuiDataGrid-toolbar button[aria-label="搜索"]\').click()');
+   await until('document.activeElement.getAttribute("role") === "searchbox"');
+   await send('Input.insertText',{text:'没有匹配项'});
+   await until('document.querySelector(\'[role=grid][aria-label=计划]\')?.textContent.includes("未找到数据")');
+   await evaluate('document.querySelector(\'.MuiDataGrid-toolbar button[aria-label="清除"]\').click()');
+   await until(condition);
+  }
   assert.equal(await evaluate('window.previewPwned'),undefined); console.log('PASS '+name);
  }
  await post('/auth/logout',{});

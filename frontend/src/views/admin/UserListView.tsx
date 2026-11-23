@@ -31,9 +31,8 @@ import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import EditIcon from '@mui/icons-material/Edit';
 import LockResetIcon from '@mui/icons-material/LockReset';
 import RefreshIcon from '@mui/icons-material/Refresh';
-import { DataGrid } from '@mui/x-data-grid';
 import type { GridColDef, GridRenderCellParams } from '@mui/x-data-grid';
-import { zhCN } from '@mui/x-data-grid/locales';
+import LocalDataGrid from '@/components/common/LocalDataGrid';
 import { createUser, disableUser, queryUsers, updateUser } from '@/api/users';
 import { toApiError, type ApiError } from '@/api/client';
 import DataTooltip, { textCell } from '@/components/common/DataTooltip';
@@ -49,7 +48,7 @@ import { useDialogs } from '@/hooks/useDialogs';
 import { useListQuery } from '@/hooks/useListQuery';
 import { useNotifications } from '@/hooks/useNotifications';
 import { useAuthStore } from '@/stores/auth';
-import type { SystemRole, User, UserQueryBody, UserStatus } from '@/types/user';
+import type { User, UserQueryBody } from '@/types/user';
 import { formatForDisplay } from '@/utils/datetime';
 
 /** 与《A02》§5 的排序白名单逐字一致 */
@@ -248,18 +247,20 @@ export default function UserListView() {
       },
       {
         field: 'system_role',
+        valueGetter: (_value, row) => systemRoleMeta(row.system_role).label,
         headerName: '系统角色',
         width: 125,
-        renderCell: (params: GridRenderCellParams<User, SystemRole>) => {
+        renderCell: (params: GridRenderCellParams<User>) => {
           const meta = systemRoleMeta(params.row.system_role);
           return <StatusTag label={meta.label} tone={meta.tone} variant="outlined" />;
         },
       },
       {
         field: 'status',
+        valueGetter: (_value, row) => userStatusMeta(row.status).label,
         headerName: '状态',
         width: 110,
-        renderCell: (params: GridRenderCellParams<User, UserStatus>) => {
+        renderCell: (params: GridRenderCellParams<User>) => {
           const meta = userStatusMeta(params.row.status);
           return <StatusTag label={meta.label} tone={meta.tone} />;
         },
@@ -429,21 +430,18 @@ export default function UserListView() {
             scrollbarGutter: 'stable',
           }}
         >
-          <DataGrid<User>
+          <LocalDataGrid<User>
             rows={rows}
             columns={columns}
             getRowId={(row) => row.id}
             loading={loading}
-            paginationMode="server"
             sortingMode="server"
-            filterMode="server"
             rowCount={rowCount}
             paginationModel={paginationModel}
             onPaginationModelChange={onPaginationModelChange}
             pageSizeOptions={[10, 20, 50, 100]}
             sortModel={sortModel}
             onSortModelChange={onSortModelChange}
-            disableColumnFilter
             disableRowSelectionOnClick
             initialState={{
               columns: {
@@ -451,7 +449,6 @@ export default function UserListView() {
                 columnVisibilityModel: { updated_at: false },
               },
             }}
-            localeText={zhCN.components.MuiDataGrid.defaultProps.localeText}
             sx={{
               border: 0,
               flex: 1,

@@ -2,7 +2,7 @@
  * 个人计划（`/plans/personal`，F05 §7.2 第 4 步）。
  *
  * 数据来自 `GET /plan-views/personal`（《A06》§1）：一次拿到
- * `projects` + `tasks` + `summary`，**没有分页**；筛选全部是查询参数（服务端做）。
+ * `projects` + `tasks` + `summary`，**没有分页**；筛选通过查询参数传给服务端。
  *
  * 表格里的"项目行"是**分组头**：服务端把项目和任务分成两个数组返回，
  * 层级关系只有任务侧的 `parent_id`，所以合成一张表是客户端的活（`planRows.ts`）。
@@ -15,15 +15,12 @@ import * as React from 'react';
 import Alert from '@mui/material/Alert';
 import Button from '@mui/material/Button';
 import RefreshIcon from '@mui/icons-material/Refresh';
+import RestartAltIcon from '@mui/icons-material/RestartAlt';
 import Divider from '@mui/material/Divider';
 import Stack from '@mui/material/Stack';
 import { Link as RouterLink, useNavigate, useSearchParams } from 'react-router';
 import PageContainer from '@/components/common/PageContainer';
-import PlanFilters, {
-  DEFAULT_PLAN_FILTERS,
-  buildPlanQuery,
-  type PlanFilterForm,
-} from '@/components/plan/PlanFilters';
+import PlanFilters, { usePlanFilters } from '@/components/plan/PlanFilters';
 import PlanSummaryTiles from '@/components/plan/PlanSummaryTiles';
 import PlanTable from '@/components/plan/PlanTable';
 import PlanTableSection from '@/components/plan/PlanTableSection';
@@ -32,7 +29,6 @@ import TaskDetailDrawer from '@/components/task/TaskDetailDrawer';
 import { describeApiError } from '@/hooks/useApiError';
 import { usePlanView } from '@/hooks/usePlanView';
 import { useAuthStore } from '@/stores/auth';
-import type { PlanViewQuery } from '@/types/plan';
 
 export default function PersonalPlanView() {
   const navigate = useNavigate();
@@ -40,8 +36,7 @@ export default function PersonalPlanView() {
   const currentUserId = useAuthStore((state) => state.user?.id ?? null);
   const userTimeZone = useAuthStore((state) => state.user?.timezone);
 
-  const [form, setForm] = React.useState<PlanFilterForm>(DEFAULT_PLAN_FILTERS);
-  const [query, setQuery] = React.useState<PlanViewQuery>({});
+  const { form, query, updateFilters, resetFilters, dateResetKey } = usePlanFilters(currentUserId);
 
   const { payload, loading, error, projectOptions, reload } = usePlanView({
     groupId: null,
@@ -65,15 +60,6 @@ export default function PersonalPlanView() {
     setSearchParams(next, { replace: false });
   }, [searchParams, setSearchParams]);
 
-  const apply = React.useCallback(() => {
-    setQuery(buildPlanQuery(form, currentUserId));
-  }, [currentUserId, form]);
-
-  const reset = React.useCallback(() => {
-    setForm(DEFAULT_PLAN_FILTERS);
-    setQuery({});
-  }, []);
-
   const activeTask = React.useMemo(
     () => payload?.tasks.find((task) => task.id === taskId) ?? null,
     [payload, taskId],
@@ -88,19 +74,22 @@ export default function PersonalPlanView() {
         { title: '个人计划' },
       ]}
       actions={
-        <Button variant="outlined" startIcon={<RefreshIcon />} onClick={reload} disabled={loading}>
-          刷新
-        </Button>
+        <>
+          <Button variant="contained" startIcon={<RestartAltIcon />} onClick={resetFilters}>
+            重置
+          </Button>
+          <Button variant="outlined" startIcon={<RefreshIcon />} onClick={reload} disabled={loading}>
+            刷新
+          </Button>
+        </>
       }
     >
       <Stack spacing={2}>
         <PlanFilters
           value={form}
-          onChange={setForm}
-          onApply={apply}
-          onReset={reset}
+          onChange={updateFilters}
+          dateResetKey={dateResetKey}
           projectOptions={projectOptions}
-          loading={loading}
         />
 
         {error ? (
@@ -130,7 +119,9 @@ export default function PersonalPlanView() {
             activeTaskId={taskId}
             onOpenTask={openTask}
             onOpenProject={(projectId) => navigate(`/projects/${projectId}`)}
-            emptyHint="你还没有参与任何项目（个人计划只包含你是项目成员的项目）。"
+            emptyHint={query.overdue
+              ? '当前筛选下没有逾期任务。'
+              : '你还没有参与任何项目（个人计划只包含你是项目成员的项目）。'}
           />
         </PlanTableSection>
       </Stack>

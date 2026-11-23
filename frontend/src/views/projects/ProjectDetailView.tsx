@@ -35,9 +35,8 @@ import ArchiveIcon from '@mui/icons-material/Archive';
 import EditIcon from '@mui/icons-material/Edit';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import VisibilityIcon from '@mui/icons-material/Visibility';
-import { DataGrid } from '@mui/x-data-grid';
 import type { GridColDef, GridRenderCellParams } from '@mui/x-data-grid';
-import { zhCN } from '@mui/x-data-grid/locales';
+import LocalDataGrid from '@/components/common/LocalDataGrid';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
 import { archiveProject, getProject, updateProject } from '@/api/projects';
 import { createTask, queryProjectTasks } from '@/api/tasks';
@@ -364,24 +363,29 @@ export default function ProjectDetailView() {
       },
       {
         field: 'status',
+        valueGetter: (_value, row) => taskStatusMeta(row.status).label,
         headerName: '状态',
         width: 110,
-        renderCell: (params: GridRenderCellParams<Task, TaskStatus>) => {
-          const meta = taskStatusMeta(params.value);
+        renderCell: (params: GridRenderCellParams<Task>) => {
+          const meta = taskStatusMeta(params.row.status);
           return <StatusTag label={meta.label} tone={meta.tone} />;
         },
       },
       {
         field: 'priority',
+        valueGetter: (_value, row) => taskPriorityMeta(row.priority).label,
         headerName: '优先级',
         width: 100,
-        renderCell: (params: GridRenderCellParams<Task, Task['priority']>) => {
-          const meta = taskPriorityMeta(params.value);
+        renderCell: (params: GridRenderCellParams<Task>) => {
+          const meta = taskPriorityMeta(params.row.priority);
           return <StatusTag label={meta.label} tone={meta.tone} variant="outlined" />;
         },
       },
       {
         field: 'progress',
+        type: 'number',
+        align: 'left',
+        headerAlign: 'left',
         headerName: '进度',
         width: 130,
         // 进度条 + 文字是块级容器：必须自己撑满单元格才能垂直居中（F01 §6 第 28 条）
@@ -405,11 +409,12 @@ export default function ProjectDetailView() {
       },
       {
         field: 'is_shared',
+        valueGetter: (_value, row) => row.is_shared ? '已共享' : null,
         headerName: '共享',
         width: 90,
         sortable: false,
-        renderCell: (params: GridRenderCellParams<Task, boolean>) =>
-          params.value ? (
+        renderCell: (params: GridRenderCellParams<Task>) =>
+          params.row.is_shared ? (
             <StatusTag label="已共享" tone="primary" variant="outlined" />
           ) : (
             <CellText muted>—</CellText>
@@ -417,11 +422,12 @@ export default function ProjectDetailView() {
       },
       {
         field: 'is_overdue',
+        valueGetter: (_value, row) => row.is_overdue ? '已逾期' : null,
         headerName: '逾期',
         width: 90,
         sortable: false,
-        renderCell: (params: GridRenderCellParams<Task, boolean>) =>
-          params.value ? <StatusTag label="已逾期" tone="error" /> : <CellText muted>—</CellText>,
+        renderCell: (params: GridRenderCellParams<Task>) =>
+          params.row.is_overdue ? <StatusTag label="已逾期" tone="error" /> : <CellText muted>—</CellText>,
       },
       {
         field: 'updated_at',
@@ -713,21 +719,18 @@ export default function ProjectDetailView() {
             flexDirection: 'column',
           }}
         >
-          <DataGrid<Task>
+          <LocalDataGrid<Task>
             rows={tasks}
             columns={taskColumns}
             getRowId={(row) => row.id}
             loading={tasksLoading}
-            paginationMode="server"
             sortingMode="server"
-            filterMode="server"
             rowCount={rowCount}
             paginationModel={paginationModel}
             onPaginationModelChange={onPaginationModelChange}
             pageSizeOptions={[10, 20, 50, 100]}
             sortModel={sortModel}
             onSortModelChange={onSortModelChange}
-            disableColumnFilter
             disableRowSelectionOnClick
             // 开始日期 / 最近更新默认收起，保证常用列在 1440 视口内不横向滚动（列菜单可打开）
             initialState={{
@@ -741,7 +744,6 @@ export default function ProjectDetailView() {
               '& .MuiDataGrid-row': { cursor: 'pointer' },
               '& .MuiDataGrid-virtualScroller': { scrollbarGutter: 'stable' },
             }}
-            localeText={zhCN.components.MuiDataGrid.defaultProps.localeText}
           />
         </Box>
       </Stack>

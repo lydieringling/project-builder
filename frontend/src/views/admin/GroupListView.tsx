@@ -24,9 +24,8 @@ import Typography from '@mui/material/Typography';
 import AddIcon from '@mui/icons-material/Add';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import VisibilityIcon from '@mui/icons-material/Visibility';
-import { DataGrid } from '@mui/x-data-grid';
 import type { GridColDef, GridRenderCellParams } from '@mui/x-data-grid';
-import { zhCN } from '@mui/x-data-grid/locales';
+import LocalDataGrid from '@/components/common/LocalDataGrid';
 import { useSearchParams } from 'react-router';
 import { createGroup, queryGroups } from '@/api/groups';
 import { toApiError, type ApiError } from '@/api/client';
@@ -169,9 +168,10 @@ export default function GroupListView() {
       },
       {
         field: 'status',
+        valueGetter: (_value, row) => groupStatusMeta(row.status).label,
         headerName: '状态',
         width: 110,
-        renderCell: (params: GridRenderCellParams<Group, GroupStatus>) => {
+        renderCell: (params: GridRenderCellParams<Group>) => {
           const meta = groupStatusMeta(params.row.status);
           return <StatusTag label={meta.label} tone={meta.tone} />;
         },
@@ -304,24 +304,20 @@ export default function GroupListView() {
             scrollbarGutter: 'stable',
           }}
         >
-          <DataGrid<Group>
+          <LocalDataGrid<Group>
             rows={rows}
             columns={columns}
             getRowId={(row) => row.id}
             loading={loading}
-            paginationMode="server"
             sortingMode="server"
-            filterMode="server"
             rowCount={rowCount}
             paginationModel={paginationModel}
             onPaginationModelChange={onPaginationModelChange}
             pageSizeOptions={[10, 20, 50, 100]}
             sortModel={sortModel}
             onSortModelChange={onSortModelChange}
-            disableColumnFilter
             disableRowSelectionOnClick
             onRowClick={(params) => openDetail(params.row.id)}
-            localeText={zhCN.components.MuiDataGrid.defaultProps.localeText}
             sx={{
               border: 0,
               flex: 1,

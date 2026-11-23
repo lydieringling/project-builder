@@ -15,16 +15,13 @@ import Alert from '@mui/material/Alert';
 import Button from '@mui/material/Button';
 import Divider from '@mui/material/Divider';
 import RefreshIcon from '@mui/icons-material/Refresh';
+import RestartAltIcon from '@mui/icons-material/RestartAlt';
 import MenuItem from '@mui/material/MenuItem';
 import Stack from '@mui/material/Stack';
 import TextField from '@mui/material/TextField';
 import { Link as RouterLink, useNavigate, useSearchParams } from 'react-router';
 import PageContainer from '@/components/common/PageContainer';
-import PlanFilters, {
-  DEFAULT_PLAN_FILTERS,
-  buildPlanQuery,
-  type PlanFilterForm,
-} from '@/components/plan/PlanFilters';
+import PlanFilters, { usePlanFilters } from '@/components/plan/PlanFilters';
 import PlanSummaryTiles from '@/components/plan/PlanSummaryTiles';
 import PlanTable from '@/components/plan/PlanTable';
 import PlanTableSection from '@/components/plan/PlanTableSection';
@@ -35,7 +32,6 @@ import { useGroupOptions } from '@/hooks/useGroupOptions';
 import { usePlanView } from '@/hooks/usePlanView';
 import { useAuthStore } from '@/stores/auth';
 import { useUiStore } from '@/stores/ui';
-import type { PlanViewQuery } from '@/types/plan';
 
 export default function GroupPlanView() {
   const navigate = useNavigate();
@@ -47,8 +43,7 @@ export default function GroupPlanView() {
 
   const { options: groupOptions, loading: groupsLoading } = useGroupOptions();
 
-  const [form, setForm] = React.useState<PlanFilterForm>(DEFAULT_PLAN_FILTERS);
-  const [query, setQuery] = React.useState<PlanViewQuery>({});
+  const { form, query, updateFilters, resetFilters, dateResetKey } = usePlanFilters(currentUserId);
 
   const { payload, loading, error, projectOptions, reload } = usePlanView({
     groupId: currentGroupId,
@@ -73,15 +68,6 @@ export default function GroupPlanView() {
     setSearchParams(next, { replace: false });
   }, [searchParams, setSearchParams]);
 
-  const apply = React.useCallback(() => {
-    setQuery(buildPlanQuery(form, currentUserId));
-  }, [currentUserId, form]);
-
-  const reset = React.useCallback(() => {
-    setForm(DEFAULT_PLAN_FILTERS);
-    setQuery({});
-  }, []);
-
   const activeTask = React.useMemo(
     () => payload?.tasks.find((task) => task.id === taskId) ?? null,
     [payload, taskId],
@@ -96,8 +82,7 @@ export default function GroupPlanView() {
       onChange={(event) => {
         setCurrentGroupId(event.target.value || null);
         // 换组等于换数据集：清掉已应用的筛选，避免上一组的筛选条件把人筛没了
-        setForm(DEFAULT_PLAN_FILTERS);
-        setQuery({});
+        resetFilters();
       }}
       disabled={groupsLoading}
       // 宽度交给 PlanFilters 的容器决定（可伸缩），这里撑满即可
@@ -134,24 +119,27 @@ export default function GroupPlanView() {
         { title: '组内计划' },
       ]}
       actions={
-        <Button
-          variant="outlined"
-          startIcon={<RefreshIcon />}
-          onClick={reload}
-          disabled={loading || noGroup}
-        >
-          刷新
-        </Button>
+        <>
+          <Button variant="contained" startIcon={<RestartAltIcon />} onClick={resetFilters}>
+            重置
+          </Button>
+          <Button
+            variant="outlined"
+            startIcon={<RefreshIcon />}
+            onClick={reload}
+            disabled={loading || noGroup}
+          >
+            刷新
+          </Button>
+        </>
       }
     >
       <Stack spacing={2}>
         <PlanFilters
           value={form}
-          onChange={setForm}
-          onApply={apply}
-          onReset={reset}
+          onChange={updateFilters}
+          dateResetKey={dateResetKey}
           projectOptions={projectOptions}
-          loading={loading || noGroup}
           groupSlot={groupSlot}
         />
 
@@ -188,7 +176,9 @@ export default function GroupPlanView() {
             activeTaskId={taskId}
             onOpenTask={openTask}
             onOpenProject={(projectId) => navigate(`/projects/${projectId}`)}
-            emptyHint="这个工作组里还没有共享出来的项目或任务。"
+            emptyHint={query.overdue && !noGroup
+              ? '当前筛选下没有逾期任务。'
+              : '这个工作组里还没有共享出来的项目或任务。'}
           />
         </PlanTableSection>
       </Stack>

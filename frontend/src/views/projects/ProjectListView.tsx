@@ -2,12 +2,12 @@
  * 项目列表（`/projects`）——F05 §7.2 第 1 步：`useListQuery` 的第一个真实使用者。
  *
  * 这个页面要证明四件事（《F01》§5.4、《F02》§2.1）：
- * 1. **服务器模式分页**：`paginationMode` / `sortingMode` / `filterMode` 全部 `"server"`，
+ * 1. **服务端分页与排序**：表格工具栏的搜索和列筛选只处理已加载的当前页，
  *    `rowCount` 取 `pagination.total`（**不是** `rows.length`），`page` 的 0/1 基换算只在
  *    `useListQuery` 里做；
  * 2. **排序白名单**：只有《A04》允许的字段可排序，其余列 `sortable: false`——
  *    让用户点不出一个必然 400 的排序；
- * 3. **筛选由页面自己维护**：不透传 DataGrid 的 `filterModel`（后端没有该协议），
+ * 3. **跨页筛选由页面维护**：不透传 DataGrid 的 `filterModel`（后端没有该协议），
  *    筛选条件通过 `useListQuery` 的 `filters` 传下去；
  * 4. **归档项目**：默认不出现，勾选"含归档"才查得到（《A04》§端点 2）。
  *
@@ -30,9 +30,8 @@ import RefreshIcon from '@mui/icons-material/Refresh';
 import RestartAltIcon from '@mui/icons-material/RestartAlt';
 import SearchIcon from '@mui/icons-material/Search';
 import VisibilityIcon from '@mui/icons-material/Visibility';
-import { DataGrid } from '@mui/x-data-grid';
 import type { GridColDef, GridRenderCellParams } from '@mui/x-data-grid';
-import { zhCN } from '@mui/x-data-grid/locales';
+import LocalDataGrid from '@/components/common/LocalDataGrid';
 import { useNavigate } from 'react-router';
 import { createProject, queryProjects } from '@/api/projects';
 import { toApiError, type ApiError } from '@/api/client';
@@ -244,10 +243,11 @@ export default function ProjectListView() {
       },
       {
         field: 'status',
+        valueGetter: (_value, row) => projectStatusMeta(row.status).label,
         headerName: '状态',
         width: 110,
-        renderCell: (params: GridRenderCellParams<Project, ProjectStatus>) => {
-          const meta = projectStatusMeta(params.value);
+        renderCell: (params: GridRenderCellParams<Project>) => {
+          const meta = projectStatusMeta(params.row.status);
           const tag = <StatusTag label={meta.label} tone={meta.tone} />;
           // 归档的精确时间放在 tooltip 里，避免再占一列（状态列已经显示"已归档"）
           return params.row.archived_at ? (
@@ -261,10 +261,11 @@ export default function ProjectListView() {
       },
       {
         field: 'visibility',
+        valueGetter: (_value, row) => projectVisibilityMeta(row.visibility).label,
         headerName: '共享级别',
         width: 110,
-        renderCell: (params: GridRenderCellParams<Project, Project['visibility']>) => {
-          const meta = projectVisibilityMeta(params.value);
+        renderCell: (params: GridRenderCellParams<Project>) => {
+          const meta = projectVisibilityMeta(params.row.visibility);
           return <StatusTag label={meta.label} tone={meta.tone} variant="outlined" />;
         },
       },
@@ -295,6 +296,9 @@ export default function ProjectListView() {
       },
       {
         field: 'progress',
+        type: 'number',
+        align: 'left',
+        headerAlign: 'left',
         headerName: '进度',
         width: 130,
         sortable: false, // 派生字段，不在白名单里
@@ -305,6 +309,9 @@ export default function ProjectListView() {
       },
       {
         field: 'overdue_task_count',
+        type: 'number',
+        align: 'left',
+        headerAlign: 'left',
         headerName: '逾期任务',
         width: 100,
         sortable: false,
@@ -317,11 +324,12 @@ export default function ProjectListView() {
       },
       {
         field: 'membership_role',
+        valueGetter: (_value, row) => projectMembershipMeta(row.membership_role)?.label,
         headerName: '我的角色',
         width: 100,
         sortable: false,
-        renderCell: (params: GridRenderCellParams<Project, Project['membership_role']>) => {
-          const meta = projectMembershipMeta(params.value);
+        renderCell: (params: GridRenderCellParams<Project>) => {
+          const meta = projectMembershipMeta(params.row.membership_role);
           return meta ? (
             <StatusTag label={meta.label} tone={meta.tone} variant="outlined" />
           ) : (
@@ -501,15 +509,12 @@ export default function ProjectListView() {
             flexDirection: 'column',
           }}
         >
-          <DataGrid<Project>
+          <LocalDataGrid<Project>
             rows={rows}
             columns={columns}
             getRowId={(row) => row.id}
             loading={loading}
-            // 三个开关都必须显式设成 server，否则 DataGrid 会在本地再分页/排序一遍（F02 §2.1）
-            paginationMode="server"
             sortingMode="server"
-            filterMode="server"
             // 全量条数来自服务端；用 rows.length 会让分页条错乱
             rowCount={rowCount}
             paginationModel={paginationModel}
@@ -517,8 +522,6 @@ export default function ProjectListView() {
             pageSizeOptions={[10, 20, 50, 100]}
             sortModel={sortModel}
             onSortModelChange={onSortModelChange}
-            // 筛选由页面自己维护：关掉列筛选面板，避免误以为它会把条件发给后端
-            disableColumnFilter
             disableRowSelectionOnClick
             // 默认列集合：把"开始日期 / 我的角色"收进列菜单，保证常用列在 1440 视口内不横向滚动
             initialState={{
@@ -534,7 +537,6 @@ export default function ProjectListView() {
               // 纵向滚动条晚一步出现时会挤掉约 15px，凭空多出一条横向滚动条
               '& .MuiDataGrid-virtualScroller': { scrollbarGutter: 'stable' },
             }}
-            localeText={zhCN.components.MuiDataGrid.defaultProps.localeText}
           />
         </Box>
       </Stack>

@@ -5,7 +5,7 @@
  * - **未知查询参数一律 400**，所以"没选"的项必须**从查询串里消失**（空串、`false` 都不能发）；
  * - `overdue=false` 等价于不筛选、`include_archived` 默认就是 `false`，因此这两个开关**只在打开时**才写进查询；
  * - `priority` 的 `0`（低）是**合法值**，判断"是否选中"必须用 `''` 而不是 falsy；
- * - `due_from > due_to` 服务端会 `400 invalid_date_range`，这里**先在本地拦住**并禁用查询按钮。
+ * - 截止日期有效且区间顺序正确时，才更新查询参数。
  *
  * "只看我…"用一个下拉映射三个互斥参数（`task_owner_id` / `task_member_id` / `project_owner_id`）：
  * 选人需要用户清单，而 `POST /users/query` 是系统管理员专用（《A02》§端点 5），
@@ -15,14 +15,12 @@
 import * as React from 'react';
 import Box from '@mui/material/Box';
 import Stack from '@mui/material/Stack';
-import Button from '@mui/material/Button';
 import MenuItem from '@mui/material/MenuItem';
 import TextField from '@mui/material/TextField';
 import FormControlLabel from '@mui/material/FormControlLabel';
 import Switch from '@mui/material/Switch';
-import SearchIcon from '@mui/icons-material/Search';
-import RestartAltIcon from '@mui/icons-material/RestartAlt';
 import { DatePicker } from '@mui/x-date-pickers/DatePicker';
+import type { Dayjs } from 'dayjs';
 import DateLocalizationProvider from '@/components/common/DateLocalizationProvider';
 import { TASK_PRIORITY_OPTIONS, TASK_STATUS_OPTIONS } from '@/components/task/taskMeta';
 import { PROJECT_STATUS_OPTIONS } from '@/components/project/projectMeta';
@@ -50,8 +48,8 @@ export interface PlanFilterForm {
   task_status: TaskStatus | '';
   /** `''` 表示不限；`0` 是合法的"低"优先级 */
   priority: TaskPriority | '';
-  due_from: string;
-  due_to: string;
+  due_from: Dayjs | null;
+  due_to: Dayjs | null;
   overdue: boolean;
   include_archived: boolean;
 }
@@ -62,8 +60,8 @@ export const DEFAULT_PLAN_FILTERS: PlanFilterForm = {
   project_status: '',
   task_status: '',
   priority: '',
-  due_from: '',
-  due_to: '',
+  due_from: null,
+  due_to: null,
   overdue: false,
   include_archived: false,
 };
@@ -92,11 +90,13 @@ export function buildPlanQuery(form: PlanFilterForm, currentUserId: string | nul
   if (form.priority !== '') {
     query.priority = form.priority;
   }
-  if (form.due_from) {
-    query.due_from = form.due_from;
+  const dueFrom = dayjsToNaturalDate(form.due_from);
+  const dueTo = dayjsToNaturalDate(form.due_to);
+  if (dueFrom) {
+    query.due_from = dueFrom;
   }
-  if (form.due_to) {
-    query.due_to = form.due_to;
+  if (dueTo) {
+    query.due_to = dueTo;
   }
   if (form.overdue) {
     query.overdue = true;
@@ -109,7 +109,7 @@ export function buildPlanQuery(form: PlanFilterForm, currentUserId: string | nul
 
 /** 本地校验：日期区间倒置（服务端会 400，这里先拦） */
 export function planFilterDateError(form: PlanFilterForm): string | null {
-  if (form.due_from && form.due_to && form.due_from > form.due_to) {
+  if (form.due_from && form.due_to && form.due_from.isAfter(form.due_to, 'day')) {
     return '截止区间倒置：开始不晚于结束';
   }
   return null;
@@ -132,21 +132,45 @@ export function planFiltersFromQuery(query: PlanViewQuery, currentUserId: string
     project_status: query.project_status ?? '',
     task_status: query.task_status ?? '',
     priority: query.priority ?? '',
-    due_from: query.due_from ?? '',
-    due_to: query.due_to ?? '',
+    due_from: naturalDateToDayjs(query.due_from),
+    due_to: naturalDateToDayjs(query.due_to),
     overdue: query.overdue === true,
     include_archived: query.include_archived === true,
   };
 }
 
+export function usePlanFilters(currentUserId: string | null) {
+  const [form, setForm] = React.useState(DEFAULT_PLAN_FILTERS);
+  const [query, setQuery] = React.useState<PlanViewQuery>({});
+  const [dateResetKey, setDateResetKey] = React.useState(0);
+
+  function updateFilters(next: PlanFilterForm) {
+    setForm(next);
+    if (
+      next.due_from?.isValid() === false ||
+      next.due_to?.isValid() === false ||
+      planFilterDateError(next)
+    ) {
+      return;
+    }
+    setQuery(buildPlanQuery(next, currentUserId));
+  }
+
+  function resetFilters() {
+    updateFilters(DEFAULT_PLAN_FILTERS);
+    // 清除日期组件内部尚未提交给表单的输入片段。
+    setDateResetKey((key) => key + 1);
+  }
+
+  return { form, query, updateFilters, resetFilters, dateResetKey };
+}
+
 export interface PlanFiltersProps {
   value: PlanFilterForm;
   onChange: (next: PlanFilterForm) => void;
-  onApply: () => void;
-  onReset: () => void;
+  dateResetKey: number;
   /** 项目下拉的选项来源：**未筛选那次**响应的 `projects`（见 usePlanView） */
   projectOptions: PlanProject[];
-  loading: boolean;
   /** 组内计划传入工作组选择器；个人计划不传 */
   groupSlot?: React.ReactNode;
 }
@@ -154,10 +178,8 @@ export interface PlanFiltersProps {
 export default function PlanFilters({
   value,
   onChange,
-  onApply,
-  onReset,
+  dateResetKey,
   projectOptions,
-  loading,
   groupSlot,
 }: PlanFiltersProps) {
   const dateError = planFilterDateError(value);
@@ -168,7 +190,7 @@ export default function PlanFilters({
     <DateLocalizationProvider>
       {/*
         筛选区：一条底部分割线就够（不加背景色），内部固定三层——
-        ① 全部选择项；② 截止区间；③ 两个开关 + 查询/重置。
+        ① 全部选择项；② 截止区间；③ 两个开关。
         后两层内容通常占不满一行，靠右排，避免右侧留一大片空白。
       */}
       <Box sx={{ pb: 2, borderBottom: 1, borderColor: 'divider' }}>
@@ -314,30 +336,30 @@ export default function PlanFilters({
           </Box>
 
           {/* ② 截止区间：靠右；出现错误说明时用顶部对齐，避免两个输入框错位 */}
-          <Box sx={filterRowSx(true, true)}>
-              <DatePicker
-                label="截止（起）"
-              value={naturalDateToDayjs(value.due_from)}
-              onChange={(next) => patch({ due_from: dayjsToNaturalDate(next) ?? '' })}
+          <Box key={dateResetKey} sx={filterRowSx(true, true)}>
+            <DatePicker
+              label="截止（起）"
+              value={value.due_from}
+              onChange={(next) => patch({ due_from: next })}
               format="YYYY-MM-DD"
               slotProps={{
                 textField: {
                   size: 'small',
                   sx: { width: 160 },
-                  error: Boolean(dateError),
+                  error: dateError ? true : undefined,
                 },
               }}
             />
             <DatePicker
               label="截止（止）"
-              value={naturalDateToDayjs(value.due_to)}
-              onChange={(next) => patch({ due_to: dayjsToNaturalDate(next) ?? '' })}
+              value={value.due_to}
+              onChange={(next) => patch({ due_to: next })}
               format="YYYY-MM-DD"
               slotProps={{
                 textField: {
                   size: 'small',
                   sx: { width: 160 },
-                  error: Boolean(dateError),
+                  error: dateError ? true : undefined,
                   helperText: dateError ?? undefined,
                 },
               }}
@@ -345,7 +367,7 @@ export default function PlanFilters({
 
           </Box>
 
-          {/* ③ 开关 + 操作：靠右。FormControlLabel 默认带外边距，归零后这一行的间距
+          {/* ③ 开关：靠右。FormControlLabel 默认带外边距，归零后这一行的间距
               （16px）才与上面两层完全一致 */}
           <Box sx={filterRowSx(true)}>
             <FormControlLabel
@@ -368,18 +390,6 @@ export default function PlanFilters({
               label="含归档项目"
               sx={{ m: 0 }}
             />
-
-            <Button
-              variant="contained"
-              startIcon={<SearchIcon />}
-              onClick={onApply}
-              disabled={loading || Boolean(dateError)}
-            >
-              查询
-            </Button>
-              <Button variant="outlined" startIcon={<RestartAltIcon />} onClick={onReset}>
-                重置
-              </Button>
           </Box>
         </Stack>
       </Box>

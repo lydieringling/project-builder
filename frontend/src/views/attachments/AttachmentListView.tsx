@@ -18,9 +18,8 @@ import VisibilityIcon from '@mui/icons-material/Visibility';
 import DownloadIcon from '@mui/icons-material/Download';
 import DeleteIcon from '@mui/icons-material/Delete';
 import DeleteForeverIcon from '@mui/icons-material/DeleteForever';
-import { DataGrid } from '@mui/x-data-grid';
 import type { GridColDef } from '@mui/x-data-grid';
-import { zhCN } from '@mui/x-data-grid/locales';
+import LocalDataGrid from '@/components/common/LocalDataGrid';
 import { deleteAttachment, downloadAttachment, purgeAttachment, queryMyAttachments } from '@/api/attachments';
 import { queryProjects } from '@/api/projects';
 import { toApiError } from '@/api/client';
@@ -111,7 +110,9 @@ export default function AttachmentListView() {
         sx={{ maxWidth: '100%', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', textAlign: 'left' }}>
         {truncatedText(row.original_name, { threshold: 32, keep: 28, ellipsis: '…' })}
       </Link>) },
-    { field: 'source', headerName: '所属项目 / 任务', width: 220, sortable: false, renderCell: ({ row }) => (
+    { field: 'source', headerName: '所属项目 / 任务', width: 220, sortable: false,
+      valueGetter: (_value, row) => row.source.task ? `${row.source.project.name} / ${row.source.task.name}` : row.source.project.name,
+      renderCell: ({ row }) => (
       <Stack sx={{ minWidth: 0, maxWidth: '100%', justifyContent: 'center', height: '100%' }}>
         <Link component={RouterLink} to={`/projects/${row.source.project.id}`} sx={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'block', lineHeight: '24px' }}>
           {truncatedText(row.source.project.name, { threshold: 20, keep: 16, ellipsis: '…' })}
@@ -120,9 +121,11 @@ export default function AttachmentListView() {
           {truncatedText(row.source.task.name, { threshold: 20, keep: 16, ellipsis: '…', typographyProps: { variant: 'caption' } })}
         </Link> : <Typography variant="caption" color="text.secondary">项目附件</Typography>}
       </Stack>) },
-    { field: 'size_bytes', headerName: '大小', width: 100, valueFormatter: value => sizeOf(value as number) },
+    { field: 'size_bytes', headerName: '大小', width: 100, type: 'number', align: 'left', headerAlign: 'left', valueFormatter: value => sizeOf(value as number) },
     { field: 'created_at', headerName: '上传时间', width: 175, valueFormatter: value => formatForDisplay(value as string, timeZone) },
-    { field: 'deleted_at', headerName: '状态', width: 100, sortable: false, renderCell: ({ row }) => <StatusTag label={row.deleted_at ? '已删除' : row.source.read_only ? '只读' : '正常'} tone={row.deleted_at ? 'default' : row.source.read_only ? 'warning' : 'success'} variant="outlined" /> },
+    { field: 'deleted_at', headerName: '状态', width: 100, sortable: false,
+      valueGetter: (_value, row) => row.deleted_at ? '已删除' : row.source.read_only ? '只读' : '正常',
+      renderCell: ({ row, value }) => <StatusTag label={value} tone={row.deleted_at ? 'default' : row.source.read_only ? 'warning' : 'success'} variant="outlined" /> },
     { field: 'actions', headerName: '操作', width: 150, sortable: false, filterable: false, renderCell: ({ row }) => <Stack direction="row" sx={{ height: '100%', alignItems: 'center' }}>
       <Tooltip title="预览"><IconButton aria-label={`预览附件 ${row.original_name}`} size="small" onClick={() => setPreview(row)}><VisibilityIcon fontSize="small" /></IconButton></Tooltip>
       <Tooltip title="下载"><span><IconButton aria-label={`下载 ${row.original_name}`} size="small" disabled={busyId !== null} onClick={() => void act(row, 'download')}><DownloadIcon fontSize="small" /></IconButton></span></Tooltip>
@@ -158,11 +161,11 @@ export default function AttachmentListView() {
       {list.error && <Alert severity="error" action={<Button color="inherit" onClick={list.reload}>重试</Button>}>{describeApiError(list.error)}</Alert>}
       <Typography variant="body2" color="text.secondary">共 {list.rowCount} 个附件</Typography>
       <Box sx={{ height: 'clamp(360px, calc(100dvh - 390px), 760px)', width: '100%', minWidth: 0 }}>
-        <DataGrid rows={list.rows} columns={columns} loading={list.loading} rowCount={list.rowCount} rowHeight={64}
-          paginationMode="server" sortingMode="server" filterMode="server" disableColumnFilter disableRowSelectionOnClick
+        <LocalDataGrid rows={list.rows} columns={columns} loading={list.loading} rowCount={list.rowCount} rowHeight={64}
+          sortingMode="server" disableRowSelectionOnClick
           paginationModel={list.paginationModel} onPaginationModelChange={list.onPaginationModelChange}
           sortModel={list.sortModel} onSortModelChange={list.onSortModelChange} pageSizeOptions={[10, 20, 50, 100]}
-          localeText={{ ...zhCN.components.MuiDataGrid.defaultProps.localeText, noRowsLabel: '没有符合条件的附件。' }}
+          localeText={{ noRowsLabel: '没有符合条件的附件。' }}
           sx={{ '& .MuiDataGrid-cell': { display: 'flex', alignItems: 'center' }, '& .MuiDataGrid-virtualScroller': { scrollbarGutter: 'stable' } }} />
       </Box>
     </Stack>

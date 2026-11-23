@@ -4,7 +4,7 @@
  * 与列表页（F01 §5.9）的差异，都是《A06》决定的：
  * - **无分页**：三个计划视图端点都不分页，`projects` / `tasks` 是完整数组；
  * - **不排序**：服务端已按 `end_date` / `start_date` 固定顺序，客户端重排会打乱"项目 → 任务"的分组；
- * - **不筛选**：筛选走查询参数（服务端做），所以关掉列头菜单；
+ * - 页面筛选走查询参数，表格工具栏可搜索和筛选已加载的行；
  * - 任务行点击打开 `TaskDetailDrawer`（`?taskId=`），项目行点击进项目详情。
  *
  * 两个单元格相关的坑在这里都踩不到，因为用的是共享组件：
@@ -22,15 +22,14 @@ import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import SubdirectoryArrowRightIcon from '@mui/icons-material/SubdirectoryArrowRight';
 import FlagOutlinedIcon from '@mui/icons-material/FlagOutlined';
 import GroupOutlinedIcon from '@mui/icons-material/GroupOutlined';
-import { DataGrid } from '@mui/x-data-grid';
 import type { GridColDef, GridRenderCellParams, GridRowClassNameParams } from '@mui/x-data-grid';
-import { zhCN } from '@mui/x-data-grid/locales';
+import LocalDataGrid from '@/components/common/LocalDataGrid';
 import CellText from '@/components/common/CellText';
 import DataTooltip, { textCell } from '@/components/common/DataTooltip';
 import ProgressCell from '@/components/common/ProgressCell';
 import StatusTag from '@/components/common/StatusTag';
 import UserAvatar from '@/components/common/UserAvatar';
-import { isProjectRow, planRowEnd, planRowStart, type PlanRow } from '@/components/plan/planRows';
+import { isProjectRow, planRowEnd, planRowName, planRowProgress, planRowStart, type PlanRow } from '@/components/plan/planRows';
 import { projectStatusMeta } from '@/components/project/projectMeta';
 import { taskPriorityMeta, taskStatusMeta } from '@/components/task/taskMeta';
 import { formatForDisplay, formatNaturalDate } from '@/utils/datetime';
@@ -51,15 +50,13 @@ export interface PlanTableProps {
   emptyHint?: string;
 }
 
-/** "我的角色"：个人视图里恒有值；组内视图里 `null` 表示"不是项目成员的组内访客" */
-function myRoleTag(role: PlanRole) {
-  if (role === 'owner') {
-    return <StatusTag label="持有者" tone="primary" />;
-  }
-  if (role === 'member') {
-    return <StatusTag label="成员" tone="default" variant="outlined" />;
-  }
-  return <StatusTag label="组内访客" tone="info" variant="outlined" />;
+function planRoleLabel(role: PlanRole) {
+  if (role === 'owner') return '持有者';
+  return role === 'member' ? '成员' : '组内访客';
+}
+
+function planStatusMeta(row: PlanRow) {
+  return isProjectRow(row) ? projectStatusMeta(row.project.status) : taskStatusMeta(row.task.status);
 }
 
 export default function PlanTable({
@@ -80,6 +77,7 @@ export default function PlanTable({
         // 1440 视口下常用列不横向滚动：下面的固定宽度合计约 1060
         minWidth: 240,
         sortable: false,
+        valueGetter: (_value, row) => planRowName(row),
         renderCell: (params: GridRenderCellParams<PlanRow>) => {
           const row = params.row;
           if (isProjectRow(row)) {
@@ -140,11 +138,9 @@ export default function PlanTable({
         headerName: '状态',
         width: 100,
         sortable: false,
+        valueGetter: (_value, row) => planStatusMeta(row).label,
         renderCell: (params: GridRenderCellParams<PlanRow>) => {
-          const row = params.row;
-          const meta = isProjectRow(row)
-            ? projectStatusMeta(row.project.status)
-            : taskStatusMeta(row.task.status);
+          const meta = planStatusMeta(params.row);
           return <StatusTag label={meta.label} tone={meta.tone} />;
         },
       },
@@ -153,6 +149,7 @@ export default function PlanTable({
         headerName: '优先级',
         width: 90,
         sortable: false,
+        valueGetter: (_value, row) => isProjectRow(row) ? null : taskPriorityMeta(row.task.priority).label,
         renderCell: (params: GridRenderCellParams<PlanRow>) => {
           const row = params.row;
           if (isProjectRow(row)) {
@@ -166,12 +163,13 @@ export default function PlanTable({
         field: 'progress',
         headerName: '进度',
         width: 130,
+        type: 'number',
+        align: 'left',
+        headerAlign: 'left',
         sortable: false,
-        renderCell: (params: GridRenderCellParams<PlanRow>) => (
-          <ProgressCell
-            value={isProjectRow(params.row) ? params.row.project.progress : params.row.task.progress}
-          />
-        ),
+        valueGetter: (_value, row) => planRowProgress(row),
+        valueFormatter: (value: number) => `${value}%`,
+        renderCell: (params: GridRenderCellParams<PlanRow, number>) => <ProgressCell value={params.value} />,
       },
       {
         field: 'start_date',
@@ -196,31 +194,26 @@ export default function PlanTable({
         headerName: '逾期',
         width: 90,
         sortable: false,
-        renderCell: (params: GridRenderCellParams<PlanRow>) => {
-          const row = params.row;
+        valueGetter: (_value, row) => {
           if (isProjectRow(row)) {
-            return row.project.overdue_task_count > 0 ? (
-              <StatusTag label={`${row.project.overdue_task_count} 个`} tone="error" />
-            ) : (
-              <CellText muted>—</CellText>
-            );
+            return row.project.overdue_task_count > 0 ? `${row.project.overdue_task_count} 个` : null;
           }
-          return row.task.is_overdue ? (
-            <StatusTag label="已逾期" tone="error" />
-          ) : (
-            <CellText muted>—</CellText>
-          );
+          return row.task.is_overdue ? '已逾期' : null;
         },
+        renderCell: ({ value }) => value ? <StatusTag label={value} tone="error" /> : <CellText muted>—</CellText>,
       },
       {
         field: 'owner',
         headerName: '负责人 / 我的角色',
         width: 130,
         sortable: false,
+        valueGetter: (_value, row) => isProjectRow(row) ? planRoleLabel(row.project.my_role) : row.task.owner?.display_name,
         renderCell: (params: GridRenderCellParams<PlanRow>) => {
           const row = params.row;
           if (isProjectRow(row)) {
-            return myRoleTag(row.project.my_role);
+            const role = row.project.my_role;
+            return role === 'owner' ? <StatusTag label={params.value} tone="primary" />
+              : <StatusTag label={params.value} tone={role === 'member' ? 'default' : 'info'} variant="outlined" />;
           }
           const owner = row.task.owner;
           if (!owner) {
@@ -243,6 +236,7 @@ export default function PlanTable({
         headerName: '成员',
         width: 200,
         sortable: false,
+        valueGetter: (_value, row) => isProjectRow(row) ? null : row.task.members.map((member) => member.display_name).join('、'),
         renderCell: (params: GridRenderCellParams<PlanRow>) => {
           const row = params.row;
           if (isProjectRow(row)) {
@@ -251,7 +245,7 @@ export default function PlanTable({
           if (row.task.members.length === 0) {
             return <CellText muted>无</CellText>;
           }
-          const names = row.task.members.map((member) => member.display_name).join('、');
+          const names = params.value;
           return (
             <DataTooltip title={names}>
               <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', minWidth: 0 }}>
@@ -271,14 +265,8 @@ export default function PlanTable({
         headerName: '最近更新',
         width: 160,
         sortable: false,
-        renderCell: (params: GridRenderCellParams<PlanRow>) => (
-          <CellText muted>
-            {formatForDisplay(
-              isProjectRow(params.row) ? params.row.project.updated_at : params.row.task.updated_at,
-              timeZone,
-            )}
-          </CellText>
-        ),
+        valueGetter: (_value, row) => formatForDisplay(isProjectRow(row) ? row.project.updated_at : row.task.updated_at, timeZone),
+        renderCell: ({ value }) => <CellText muted>{value}</CellText>,
       },
       {
         field: 'actions',
@@ -315,12 +303,11 @@ export default function PlanTable({
   );
 
   return (
-    <DataGrid<PlanRow>
+    <LocalDataGrid<PlanRow>
       rows={rows}
       columns={columns}
       getRowId={(row) => row.id}
       loading={loading}
-      disableColumnFilter
       disableColumnMenu
       disableRowSelectionOnClick
       hideFooter
@@ -359,7 +346,6 @@ export default function PlanTable({
         },
         border: 0,
       }}
-      localeText={zhCN.components.MuiDataGrid.defaultProps.localeText}
       initialState={{
         columns: {
           // 成员与最近更新默认收起：常用列在 1440 视口内不横向滚动（列菜单可打开）

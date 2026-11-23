@@ -16,8 +16,8 @@ import Typography from '@mui/material/Typography';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import CheckIcon from '@mui/icons-material/Check';
 import CloseIcon from '@mui/icons-material/Close';
-import { DataGrid, type GridColDef, type GridRenderCellParams } from '@mui/x-data-grid';
-import { zhCN } from '@mui/x-data-grid/locales';
+import { type GridColDef, type GridRenderCellParams } from '@mui/x-data-grid';
+import LocalDataGrid from '@/components/common/LocalDataGrid';
 import { toApiError } from '@/api/client';
 import { queryRegistrationRequests, reviewRegistrationRequest } from '@/api/registration';
 import PageContainer from '@/components/common/PageContainer';
@@ -163,6 +163,7 @@ export default function RegistrationRequestListView() {
       { field: 'timezone', headerName: '时区', width: 140, renderCell: textCell() },
       {
         field: 'status',
+        valueGetter: (_value, row) => STATUS_META[row.status].label,
         headerName: '状态',
         width: 110,
         sortable: true,
@@ -289,23 +290,19 @@ export default function RegistrationRequestListView() {
         ) : null}
 
         <Box sx={{ height: 'clamp(360px, calc(100dvh - 320px), 720px)' }}>
-          <DataGrid<RegistrationRequest>
+          <LocalDataGrid<RegistrationRequest>
             rows={rows}
             columns={columns}
             getRowId={(row) => row.id}
             loading={loading}
-            paginationMode="server"
             sortingMode="server"
-            filterMode="server"
             rowCount={rowCount}
             paginationModel={paginationModel}
             onPaginationModelChange={onPaginationModelChange}
             sortModel={sortModel}
             onSortModelChange={onSortModelChange}
             pageSizeOptions={[10, 20, 50]}
-            disableColumnFilter
             disableRowSelectionOnClick
-            localeText={zhCN.components.MuiDataGrid.defaultProps.localeText}
           />
         </Box>
       </Stack>

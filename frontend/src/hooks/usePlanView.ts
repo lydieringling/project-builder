@@ -21,7 +21,7 @@ import { useReloadCompletion } from './useReloadCompletion';
 export interface UsePlanViewOptions {
   /** `null` = 个人计划；给值 = 组内计划（该组的共享计划） */
   groupId: string | null;
-  /** 已应用的查询参数（对象身份变化即触发重新加载） */
+  /** 已应用的查询参数（参数值变化时重新加载） */
   query: PlanViewQuery;
   /** 组内计划在"还没选工作组"时传 false，避免发出没有 id 的请求 */
   enabled?: boolean;
@@ -37,6 +37,23 @@ export interface UsePlanViewResult {
   reloadAsync: () => Promise<boolean>;
 }
 
+function filterOverdueProjects(payload: PlanViewPayload): PlanViewPayload {
+  // 服务端已筛选任务，项目逾期数基于本次返回的任务计算。
+  const projects = payload.projects.filter((project) => project.overdue_task_count > 0);
+  const progressProjects = projects.filter((project) => project.status !== 'cancelled');
+  const totalProgress = progressProjects.reduce((total, project) => total + project.progress, 0);
+
+  return {
+    ...payload,
+    projects,
+    summary: {
+      ...payload.summary,
+      project_count: projects.length,
+      overall_progress: progressProjects.length ? Math.round(totalProgress / progressProjects.length) : 0,
+    },
+  };
+}
+
 export function usePlanView({
   groupId,
   query,
@@ -45,7 +62,10 @@ export function usePlanView({
   const [payload, setPayload] = React.useState<PlanViewPayload | null>(null);
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<ApiError | null>(null);
-  const [projectOptions, setProjectOptions] = React.useState<PlanProject[]>([]);
+  const [projectOptions, setProjectOptions] = React.useState<{
+    groupId: string | null;
+    projects: PlanProject[];
+  } | null>(null);
   const { token: reloadToken, reload, reloadAsync, settle } = useReloadCompletion();
   const requestSeq = React.useRef(0);
 
@@ -86,10 +106,10 @@ export function usePlanView({
         if (controller.signal.aborted || requestSeq.current !== seq) {
           return; // 已有更新的请求发出，丢弃本次结果
         }
-        setPayload(next);
+        setPayload(current.overdue ? filterOverdueProjects(next) : next);
         if (!current.project_id) {
           // 只有"未按项目筛选"的响应才能给出完整的项目选项
-          setProjectOptions(next.projects);
+          setProjectOptions({ groupId, projects: next.projects });
         }
         settle(reloadToken, true);
       } catch (caught) {
@@ -113,5 +133,12 @@ export function usePlanView({
     // 依赖里用 queryKey（序列化值）而不是 query 对象本身，见上方注释
   }, [enabled, groupId, queryKey, reloadToken, settle]);
 
-  return { payload, loading, error, projectOptions, reload, reloadAsync };
+  return {
+    payload,
+    loading,
+    error,
+    projectOptions: projectOptions?.groupId === groupId ? projectOptions.projects : [],
+    reload,
+    reloadAsync,
+  };
 }

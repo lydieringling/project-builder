@@ -19,8 +19,8 @@ import type { GroupCreationRequest } from '@/types/groupCreation';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import SearchIcon from '@mui/icons-material/Search';
 import RestartAltIcon from '@mui/icons-material/RestartAlt';
-import { DataGrid, type GridColDef, type GridValidRowModel } from '@mui/x-data-grid';
-import { zhCN } from '@mui/x-data-grid/locales';
+import { type GridColDef, type GridValidRowModel } from '@mui/x-data-grid';
+import LocalDataGrid from '@/components/common/LocalDataGrid';
 import { createJoinRequest, discoverGroups, queryMyGroupJoinRequests, queryGroups } from '@/api/groups';
 import PageContainer from '@/components/common/PageContainer';
 import StatusTag from '@/components/common/StatusTag';
@@ -42,11 +42,10 @@ const REQUEST_SORT = ['status', 'created_at', 'updated_at'] as const;
 type GridList<T> = Pick<UseListQueryResult<T, object>, 'rows' | 'loading' | 'rowCount' | 'paginationModel' | 'onPaginationModelChange' | 'sortModel' | 'onSortModelChange'>;
 function QueryGrid<T extends GridValidRowModel>({ list, columns, height = 'clamp(400px, calc(100dvh - 340px), 900px)' }: { list: GridList<T>; columns: GridColDef<T>[]; height?: string | number }) {
   return <Box sx={{ height, minWidth: 0 }}>
-    <DataGrid rows={list.rows} columns={columns} loading={list.loading} rowCount={list.rowCount}
-      paginationMode="server" sortingMode="server" filterMode="server" paginationModel={list.paginationModel}
+    <LocalDataGrid rows={list.rows} columns={columns} loading={list.loading} rowCount={list.rowCount}
+      sortingMode="server" paginationModel={list.paginationModel}
       onPaginationModelChange={list.onPaginationModelChange} sortModel={list.sortModel} onSortModelChange={list.onSortModelChange}
-      pageSizeOptions={[10, 20, 50]} disableColumnFilter disableRowSelectionOnClick
-      localeText={zhCN.components.MuiDataGrid.defaultProps.localeText} />
+      pageSizeOptions={[10, 20, 50]} disableRowSelectionOnClick />
   </Box>;
 }
 function applicationLabel(membership: GroupMembershipStatus | null, status: JoinRequestStatus | null, active = true) {
@@ -97,7 +96,9 @@ export default function GroupJoinView() {
     { field: 'name', headerName: '工作组', flex: 1, minWidth: 180, display: 'flex', renderCell: ({ row }) => <Link component="button" variant="body2" underline="hover" onClick={() => setDetailGroupId(row.id)} sx={{ maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'left' }}>{row.name}</Link> },
     { field: 'id', headerName: '工作组 ID', width: 320, sortable: false, renderCell: textCell<Group>() },
     { field: 'description', headerName: '说明', flex: 1, minWidth: 180, sortable: false, renderCell: textCell<Group>() },
-    { field: 'status', headerName: '状态', width: 110, renderCell: ({ row }) => <StatusTag label={row.status === 'active' ? '启用' : '已停用'} tone={row.status === 'active' ? 'success' : 'default'} /> },
+    { field: 'status', headerName: '状态', width: 110,
+      valueGetter: (_value, row) => row.status === 'active' ? '启用' : '已停用',
+      renderCell: ({ row, value }) => <StatusTag label={value} tone={row.status === 'active' ? 'success' : 'default'} /> },
     { field: 'actions', headerName: '操作', width: 220, sortable: false, display: 'flex', renderCell: ({ row }) => <Stack direction="row" spacing={1}>
       <Button size="small" onClick={() => setDetailGroupId(row.id)}>查看详情</Button>
       {(row.status === 'active' && (row.owner_id === currentUser?.id || row.membership_role === 'manager' || currentUser?.system_role === 'admin')) && <Button size="small" onClick={() => setReviewGroup({ id: row.id, name: row.name, description: row.description, status: 'active', membership_status: row.membership_status, request_status: null, can_review: true })}>审核申请</Button>}
@@ -116,7 +117,9 @@ export default function GroupJoinView() {
   const requestColumns: GridColDef<MyGroupJoinRequest>[] = [
     { field: 'group_name', headerName: '工作组', flex: 1, minWidth: 180, sortable: false, renderCell: textCell<MyGroupJoinRequest>() },
     { field: 'group_id', headerName: '工作组 ID', width: 320, sortable: false, renderCell: textCell<MyGroupJoinRequest>() },
-    { field: 'status', headerName: '申请状态', width: 110, renderCell: ({ row }) => { const meta = joinRequestStatusMeta(row.status); return <StatusTag label={meta.label} tone={meta.tone} />; } },
+    { field: 'status', headerName: '申请状态', width: 110,
+      valueGetter: (_value, row) => joinRequestStatusMeta(row.status).label,
+      renderCell: ({ row }) => { const meta = joinRequestStatusMeta(row.status); return <StatusTag label={meta.label} tone={meta.tone} />; } },
     { field: 'updated_at', headerName: '最近更新', width: 180, renderCell: ({ row }) => <span>{formatForDisplay(row.updated_at, timezone)}</span> },
     { field: 'reviewed_at', headerName: '审核时间', width: 180, sortable: false, renderCell: ({ row }) => <span>{row.reviewed_at ? formatForDisplay(row.reviewed_at, timezone) : '—'}</span> },
     { field: 'actions', headerName: '操作', width: 160, sortable: false, display: 'flex', renderCell: ({ row }) => <Button size="small" variant="outlined"

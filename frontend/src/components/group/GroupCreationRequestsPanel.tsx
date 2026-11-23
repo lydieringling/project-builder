@@ -10,8 +10,8 @@ import MenuItem from '@mui/material/MenuItem';
 import Stack from '@mui/material/Stack';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
-import { DataGrid, type GridColDef } from '@mui/x-data-grid';
-import { zhCN } from '@mui/x-data-grid/locales';
+import { type GridColDef } from '@mui/x-data-grid';
+import LocalDataGrid from '@/components/common/LocalDataGrid';
 import { getGroupCreation, queryGroupCreations, reviewGroupCreation } from '@/api/groupCreation';
 import { toApiError } from '@/api/client';
 import StatusTag from '@/components/common/StatusTag';
@@ -95,7 +95,9 @@ export default function GroupCreationRequestsPanel({ admin = false, reloadToken 
     { field: 'name', headerName: '申请时名称', minWidth: 190, flex: 1, sortable: false, renderCell: textCell<GroupCreationRequest>() },
     ...(admin ? [{ field: 'display_name', headerName: '申请人', minWidth: 160, flex: 1, sortable: false,
       renderCell: ({ row }: { row: GroupCreationRequest }) => `${row.display_name}（${row.username}）` }] : []),
-    { field: 'status', headerName: '状态', width: 110, renderCell: ({ row }) => { const meta = joinRequestStatusMeta(row.status); return <StatusTag label={meta.label} tone={meta.tone} />; } },
+    { field: 'status', headerName: '状态', width: 110,
+      valueGetter: (_value, row) => joinRequestStatusMeta(row.status).label,
+      renderCell: ({ row }) => { const meta = joinRequestStatusMeta(row.status); return <StatusTag label={meta.label} tone={meta.tone} />; } },
     { field: 'created_at', headerName: '提交时间', width: 180, renderCell: ({ row }) => <span>{formatForDisplay(row.created_at, user?.timezone)}</span> },
     { field: 'reviewed_at', headerName: '审核时间', width: 180, sortable: false, renderCell: ({ row }) => <span>{row.reviewed_at ? formatForDisplay(row.reviewed_at, user?.timezone) : '—'}</span> },
     { field: 'actions', headerName: '操作', width: 240, sortable: false, display: 'flex', renderCell: ({ row }) => <Stack direction="row" spacing={1}>
@@ -120,10 +122,9 @@ export default function GroupCreationRequestsPanel({ admin = false, reloadToken 
     </Stack>
     <Typography variant="body2" color="text.secondary">{list.filters.status === 'pending' ? '待审核' : '当前筛选'}共 {list.rowCount} 条</Typography>
     {list.error && <Alert severity="error">{describeApiError(list.error)}</Alert>}
-    <Box sx={{ height: 'clamp(360px, calc(100dvh - 390px), 850px)', minWidth: 0 }}><DataGrid rows={list.rows} columns={columns} loading={list.loading}
-      rowCount={list.rowCount} paginationMode="server" sortingMode="server" filterMode="server" paginationModel={list.paginationModel} onPaginationModelChange={list.onPaginationModelChange}
-      sortModel={list.sortModel} onSortModelChange={list.onSortModelChange} disableColumnFilter disableRowSelectionOnClick pageSizeOptions={[10, 20, 50, 100]}
-      localeText={zhCN.components.MuiDataGrid.defaultProps.localeText} /></Box>
+    <Box sx={{ height: 'clamp(360px, calc(100dvh - 390px), 850px)', minWidth: 0 }}><LocalDataGrid rows={list.rows} columns={columns} loading={list.loading}
+      rowCount={list.rowCount} sortingMode="server" paginationModel={list.paginationModel} onPaginationModelChange={list.onPaginationModelChange}
+      sortModel={list.sortModel} onSortModelChange={list.onSortModelChange} disableRowSelectionOnClick pageSizeOptions={[10, 20, 50, 100]} /></Box>
     <Dialog open={!!selectedId} onClose={() => { if (!reviewing) setSelectedId(null); }} fullWidth maxWidth="sm" aria-labelledby="group-creation-detail-title">
       <DialogTitle id="group-creation-detail-title">新建申请详情</DialogTitle>
       <DialogContent><Stack spacing={2} sx={{ overflowWrap: 'anywhere' }}>

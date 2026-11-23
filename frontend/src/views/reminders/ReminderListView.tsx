@@ -30,9 +30,8 @@ import ReplayIcon from '@mui/icons-material/Replay';
 import RestartAltIcon from '@mui/icons-material/RestartAlt';
 import SearchIcon from '@mui/icons-material/Search';
 import VisibilityIcon from '@mui/icons-material/Visibility';
-import { DataGrid } from '@mui/x-data-grid';
 import type { GridColDef, GridRenderCellParams } from '@mui/x-data-grid';
-import { zhCN } from '@mui/x-data-grid/locales';
+import LocalDataGrid from '@/components/common/LocalDataGrid';
 import { useSearchParams } from 'react-router';
 import { queryReminders, retryReminder } from '@/api/reminders';
 import { toApiError } from '@/api/client';
@@ -185,10 +184,11 @@ export default function ReminderListView() {
       },
       {
         field: 'status',
+        valueGetter: (_value, row) => reminderStatusMeta(row.status).label,
         headerName: '状态',
         width: 110,
-        renderCell: (params: GridRenderCellParams<Reminder, ReminderStatus>) => {
-          const meta = reminderStatusMeta(params.value);
+        renderCell: (params: GridRenderCellParams<Reminder>) => {
+          const meta = reminderStatusMeta(params.row.status);
           return (
             <DataTooltip title={meta.hint}>
               <span>
@@ -449,21 +449,18 @@ export default function ReminderListView() {
             scrollbarGutter: 'stable',
           }}
         >
-          <DataGrid<Reminder>
+          <LocalDataGrid<Reminder>
             rows={visibleRows}
             columns={columns}
             getRowId={(row) => row.id}
             loading={loading}
-            paginationMode="server"
             sortingMode="server"
-            filterMode="server"
             rowCount={rowCount}
             paginationModel={paginationModel}
             onPaginationModelChange={onPaginationModelChange}
             pageSizeOptions={[10, 20, 50, 100]}
             sortModel={sortModel}
             onSortModelChange={onSortModelChange}
-            disableColumnFilter
             disableRowSelectionOnClick
             onRowClick={(params) => openDetail(params.row.id)}
             initialState={{
@@ -472,7 +469,6 @@ export default function ReminderListView() {
                 columnVisibilityModel: { task_id: false, created_at: false, updated_at: false },
               },
             }}
-            localeText={zhCN.components.MuiDataGrid.defaultProps.localeText}
             sx={{ border: 0 }}
           />
         </Box>
