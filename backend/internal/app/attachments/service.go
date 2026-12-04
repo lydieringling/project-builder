@@ -195,21 +195,11 @@ type UploadInput struct {
 // 立即尽力删除刚写入的对象，避免留下无主的字节；反过来先写行的话，
 // 行会短暂指向一个不存在的对象，而被别人读到 500。
 func (s *Service) Upload(ctx context.Context, in UploadInput) (Record, error) {
-	container, err := s.resolveContainer(ctx, in.ProjectID, in.TaskID, in.ActorID)
-	if err != nil {
+	authorize := func(ctx context.Context) error {
+		return s.authorizeUpload(ctx, in)
+	}
+	if err := authorize(ctx); err != nil {
 		return Record{}, err
-	}
-	// 先区分"看不见"与"看得见但不够权限"：
-	// 权限判定的返回约定是 PermNone + nil error（而不是错误），
-	// 因此调用方必须自己把 PermNone 变成 404，否则会用 403 泄漏对象存在性。
-	if container.permission == domain.PermNone {
-		if in.ProjectID != nil {
-			return Record{}, domain.New(domain.CodeProjectNotFound, "Project not found")
-		}
-		return Record{}, domain.New(domain.CodeTaskNotFound, "Task not found")
-	}
-	if !domain.CanWriteAttachment(container.permission, container.readOnly) {
-		return Record{}, domain.ErrPermissionDenied
 	}
 
 	if err := domain.ValidateAttachmentSize(in.Size, s.cfg.MaxFileSize); err != nil {
@@ -242,6 +232,7 @@ func (s *Service) Upload(ctx context.Context, in UploadInput) (Record, error) {
 	}
 
 	record, err := s.repo.Create(ctx, CreateParams{
+		Authorize:      authorize,
 		ID:             id,
 		ProjectID:      in.ProjectID,
 		TaskID:         in.TaskID,
@@ -264,7 +255,9 @@ func (s *Service) Upload(ctx context.Context, in UploadInput) (Record, error) {
 	if err != nil {
 		// 尽力清理刚写入的对象：失败只记录，不改变返回给客户端的错误
 		// （真正的失败原因是写行，而不是清理）。
-		if cleanupErr := s.storage.Delete(ctx, key); cleanupErr != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if cleanupErr := s.storage.Delete(cleanupCtx, key); cleanupErr != nil {
 			s.logger.Warn("上传失败后清理对象失败，可能残留无主字节",
 				slog.String("key", key), slog.Any("cause", cleanupErr))
 		}
@@ -277,6 +270,23 @@ func (s *Service) Upload(ctx context.Context, in UploadInput) (Record, error) {
 		slog.Int64("size_bytes", record.SizeBytes),
 	)
 	return record, nil
+}
+
+func (s *Service) authorizeUpload(ctx context.Context, in UploadInput) error {
+	container, err := s.resolveContainer(ctx, in.ProjectID, in.TaskID, in.ActorID)
+	if err != nil {
+		return err
+	}
+	if container.permission == domain.PermNone {
+		if in.ProjectID != nil {
+			return domain.New(domain.CodeProjectNotFound, "Project not found")
+		}
+		return domain.New(domain.CodeTaskNotFound, "Task not found")
+	}
+	if !domain.CanWriteAttachment(container.permission, container.readOnly) {
+		return domain.ErrPermissionDenied
+	}
+	return nil
 }
 
 // Download 返回附件的元数据与字节流。

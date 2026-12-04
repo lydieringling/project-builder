@@ -211,6 +211,7 @@ async function send(
       method: config.method,
       headers,
       body,
+      cache: config.method === 'GET' ? 'no-store' : undefined,
       // 会话是 HttpOnly Cookie：必须每请求带上（《S02》§2.2）
       credentials: 'include',
       signal: config.signal,

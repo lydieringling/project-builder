@@ -458,10 +458,10 @@ export function buildGanttWindow(
   };
 }
 
-/** 取出一行任务的日期范围（成员行用自身聚合范围） */
+/** 取出参与时间轴范围计算的日期。无期限项目使用已有窗口。 */
 export function rowDates(row: GanttRow): string[] {
   if (row.kind === 'project') {
-    return [row.project.start_date, row.project.end_date];
+    return row.project.end_date ? [row.project.start_date, row.project.end_date] : [];
   }
   if (row.kind === 'member') {
     return row.startDate && row.endDate ? [row.startDate, row.endDate] : [];

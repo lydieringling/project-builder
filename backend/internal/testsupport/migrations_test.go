@@ -34,17 +34,14 @@ func TestMigrationsApplyFromEmptyDatabase(t *testing.T) {
 	if dirty {
 		t.Fatal("schema 处于脏状态")
 	}
-	if version != 13 {
-		t.Fatalf("迁移版本 = %d，期望 13（000001 初始 schema + 000002 tasks.updated_by "+
-			"+ 000003 attachments + 000004 reminders + 000005 activity_logs "+
-			"+ 000006 registration_requests + 000007 attachments.storage_backend "+
-			"+ 000008 users avatar columns + 000009 password reset + 000010 hierarchical rollup + 000011 reminder plans + 000012 insights + 000013 group creation requests）", version)
+	if version != 15 {
+		t.Fatalf("迁移版本 = %d，期望 15（open_ended_project_rollup）", version)
 	}
 
 	// 全部业务表必须存在（包括后续增量迁移）。
 	expected := []string{
 		"users", "groups", "group_members", "group_join_requests",
-		"projects", "project_members", "tasks", "task_members",
+		"projects", "project_members", "project_system_operations", "tasks", "task_members",
 		"attachments", "reminders", "idempotency_keys", "activity_logs",
 		"group_creation_requests", "registration_requests", "password_reset_states", "password_reset_tokens",
 		"reminder_delivery_guards", "reminder_delivery_attempts", "insight_states", "insight_events", "insights_coverage",
@@ -150,7 +147,8 @@ func TestSchemaMatchesDocumentedShape(t *testing.T) {
 		{table: "group_members", column: "joined_at", wantType: "timestamp with time zone", nullable: "NO"},
 		// 业务日期列必须是纯 date，不得混入时分秒。
 		{table: "projects", column: "start_date", wantType: "date", nullable: "NO"},
-		{table: "projects", column: "end_date", wantType: "date", nullable: "NO"},
+		{table: "projects", column: "end_date", wantType: "date", nullable: "YES"},
+		{table: "projects", column: "kind", wantType: "text", nullable: "NO"},
 		{table: "tasks", column: "start_date", wantType: "date", nullable: "NO"},
 		{table: "tasks", column: "end_date", wantType: "date", nullable: "NO"},
 		// 000007：附件字节所在后端的迁移账本。

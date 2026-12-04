@@ -11,16 +11,15 @@
  * datePickers / formInput / sidebar / button）。
  *
  * 本项目统一采用 **MD2 默认风格**（F04 D16），因此：
- * - 不引入 `themePrimitives`，也不引入任何组件覆盖；
+ * - 采用 MD2 组件形态，统一调整应用图标的尺寸；
  * - 字体交给 MD2 的默认字体栈（`Roboto` 已由 `@fontsource/roboto` 自托管，见 F03 §5.3）；
  * - 需要"看起来像 MUI"的地方，直接拿默认值，不必逐项抄令牌。
  *
- * ## 本项目在 MD2 之上只做两件事
+ * ## 应用主题
  *
  * 1. **打开亮/暗两套颜色方案**（`colorSchemes` + `cssVariables`），供顶栏的明暗切换使用；
- * 2. **把正文与控件的字号上调一档**（`typography`）：MD2 的默认阶梯偏紧凑
- *    （body1 16px / body2 14px / caption 12px），内部工具以桌面端长时间阅读为主，
- *    这里统一放大一到两像素。
+ * 2. **采用模板的默认字号**（`typography`）：沿用模板共享主题的字号阶梯。
+ * 3. 统一图标尺寸并保留按钮操作区域。
  *
  * 组件里**不要**再各自写 `createTheme`，也不要各自放大字号（F01 §6 第 13 条）：
  * 主题只在本文档对应的这一个文件里创建，`App.tsx` 在最外层包裹。
@@ -30,33 +29,19 @@ import * as React from 'react';
 import { ThemeProvider, createTheme } from '@mui/material/styles';
 import type { ThemeOptions } from '@mui/material/styles';
 
-/**
- * Material Design 2 的字号阶梯（html 16px）与本项目取值的对照：
- *
- * | variant     | MD2 默认 | 本项目      | 用途                        |
- * | ----------- | -------- | ----------- | --------------------------- |
- * | `h4`        | 34px     | 34px（不变）| 页面标题（`PageContainer`） |
- * | `h5`        | 24px     | **28px**    | 卡片标题                    |
- * | `h6`        | 20px     | **24px**    | 分区标题                    |
- * | `subtitle1` | 16px     | **18px**    | 次级标题                    |
- * | `subtitle2` | 14px     | **16px**    | 小标题 / 字段名             |
- * | `body1`     | 16px     | **18px**    | 正文                        |
- * | `body2`     | 14px     | **16px**    | 密集行（列表、表格）        |
- * | `button`    | 14px     | **16px**    | 按钮                        |
- * | `caption`   | 12px     | **14px**    | 辅助说明                    |
- *
- * `createTypography` 对 `typography` 是**深合并**，所以这里只写 `fontSize`
- * 也能保留 MD2 的 `fontWeight` / `lineHeight` / `letterSpacing`。
- */
+// 字号取自 MUI v9.5.0 模板的 .templates/shared-theme/themePrimitives.ts。
 export const typographyScale: ThemeOptions['typography'] = {
-  h5: { fontSize: '1.75rem' },
-  h6: { fontSize: '1.5rem' },
+  h1: { fontSize: '3rem' },
+  h2: { fontSize: '2.25rem' },
+  h3: { fontSize: '1.875rem' },
+  h4: { fontSize: '1.5rem' },
+  h5: { fontSize: '1.25rem' },
+  h6: { fontSize: '1.125rem' },
   subtitle1: { fontSize: '1.125rem' },
-  subtitle2: { fontSize: '1rem' },
-  body1: { fontSize: '1.125rem' },
-  body2: { fontSize: '1rem' },
-  button: { fontSize: '1rem' },
-  caption: { fontSize: '0.875rem' },
+  subtitle2: { fontSize: '0.875rem' },
+  body1: { fontSize: '0.875rem' },
+  body2: { fontSize: '0.875rem' },
+  caption: { fontSize: '0.75rem' },
 };
 
 /**
@@ -70,6 +55,35 @@ export const themeOptions: ThemeOptions = {
   cssVariables: { colorSchemeSelector: 'data-mui-color-scheme' },
   colorSchemes: { light: true, dark: true },
   typography: typographyScale,
+  components: {
+    MuiSvgIcon: {
+      styleOverrides: {
+        root: {
+          '&.MuiSvgIcon-fontSizeSmall': { fontSize: '1.125rem' },
+          '&.MuiSvgIcon-fontSizeMedium': { fontSize: '1.25rem' },
+          '&.MuiSvgIcon-fontSizeLarge': { fontSize: '1.875rem' },
+        },
+      },
+    },
+    MuiIconButton: {
+      styleOverrides: {
+        root: {
+          '&.MuiIconButton-sizeSmall': { minWidth: 30, minHeight: 30 },
+          '&.MuiIconButton-sizeMedium': { minWidth: 40, minHeight: 40 },
+          '&.MuiIconButton-sizeLarge': { minWidth: 48, minHeight: 48 },
+          '@media (pointer: coarse)': {
+            '&.MuiIconButton-sizeSmall': { minWidth: 36, minHeight: 36 },
+          },
+        },
+      },
+    },
+    MuiButton: {
+      styleOverrides: {
+        startIcon: { '& > :nth-of-type(1)': { fontSize: '1.125rem' } },
+        endIcon: { '& > :nth-of-type(1)': { fontSize: '1.125rem' } },
+      },
+    },
+  },
 };
 
 // 主题只创建一次：放在模块作用域，避免每次渲染重建

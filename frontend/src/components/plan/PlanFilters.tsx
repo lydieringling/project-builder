@@ -23,12 +23,15 @@ import { DatePicker } from '@mui/x-date-pickers/DatePicker';
 import type { Dayjs } from 'dayjs';
 import DateLocalizationProvider from '@/components/common/DateLocalizationProvider';
 import { TASK_PRIORITY_OPTIONS, TASK_STATUS_OPTIONS } from '@/components/task/taskMeta';
-import { PROJECT_STATUS_OPTIONS } from '@/components/project/projectMeta';
+import { PROJECT_KIND_OPTIONS, PROJECT_STATUS_OPTIONS } from '@/components/project/projectMeta';
 import type { PlanProject, PlanViewQuery } from '@/types/plan';
-import type { ProjectStatus } from '@/types/project';
+import type { ProjectKind, ProjectStatus } from '@/types/project';
 import type { TaskPriority, TaskStatus } from '@/types/task';
 import { filterItemSx, filterRowSx } from '@/components/common/filterLayout';
 import { dayjsToNaturalDate, naturalDateToDayjs } from '@/utils/datetime';
+
+import { usePageFilters, type FilterSearch } from '@/hooks/usePageFilters';
+import { filterBool, filterEnum, filterId, filterParam } from '@/utils/topFilterStorage';
 
 /** "只看"的四种口径；后三种各自映射到一个查询参数 */
 export type PlanScope = 'all' | 'task_owner' | 'task_member' | 'project_owner';
@@ -45,6 +48,7 @@ export interface PlanFilterForm {
   project_id: string;
   scope: PlanScope;
   project_status: ProjectStatus | '';
+  project_kind: ProjectKind | '';
   task_status: TaskStatus | '';
   /** `''` 表示不限；`0` 是合法的"低"优先级 */
   priority: TaskPriority | '';
@@ -58,6 +62,7 @@ export const DEFAULT_PLAN_FILTERS: PlanFilterForm = {
   project_id: '',
   scope: 'all',
   project_status: '',
+  project_kind: '',
   task_status: '',
   priority: '',
   due_from: null,
@@ -81,6 +86,7 @@ export function buildPlanQuery(form: PlanFilterForm, currentUserId: string | nul
       query.project_owner_id = currentUserId;
     }
   }
+  if (form.project_kind) query.project_kind = form.project_kind;
   if (form.project_status) {
     query.project_status = form.project_status;
   }
@@ -130,6 +136,7 @@ export function planFiltersFromQuery(query: PlanViewQuery, currentUserId: string
     project_id: query.project_id ?? '',
     scope,
     project_status: query.project_status ?? '',
+    project_kind: query.project_kind ?? '',
     task_status: query.task_status ?? '',
     priority: query.priority ?? '',
     due_from: naturalDateToDayjs(query.due_from),
@@ -139,36 +146,67 @@ export function planFiltersFromQuery(query: PlanViewQuery, currentUserId: string
   };
 }
 
-export function usePlanFilters(currentUserId: string | null) {
-  const [form, setForm] = React.useState(DEFAULT_PLAN_FILTERS);
-  const [query, setQuery] = React.useState<PlanViewQuery>({});
-  const [dateResetKey, setDateResetKey] = React.useState(0);
+export const planSearch: FilterSearch<PlanViewQuery> = {
+  keys: ['project_id', 'projectId', 'project_status', 'project_kind', 'task_status', 'priority',
+    'project_owner_id', 'task_owner_id', 'task_member_id', 'due_from', 'due_to', 'overdue', 'include_archived'],
+  read(params, base) {
+    const next = { ...base };
+    const project = filterId(filterParam(params, 'project_id', 'projectId'));
+    if (project !== undefined) next.project_id = project || undefined;
+    for (const field of ['project_owner_id', 'task_owner_id', 'task_member_id'] as const) {
+      const value = filterId(filterParam(params, field));
+      if (value !== undefined) next[field] = value || undefined;
+    }
+    if (params.has('project_status')) next.project_status = filterEnum(params.get('project_status') ?? '', PROJECT_STATUS_OPTIONS.map(({ value }) => value));
+    if (params.has('project_kind')) next.project_kind = filterEnum(params.get('project_kind') ?? '', PROJECT_KIND_OPTIONS.map(({ value }) => value));
+    if (params.has('task_status')) next.task_status = filterEnum(params.get('task_status') ?? '', TASK_STATUS_OPTIONS.map(({ value }) => value));
+    const priority = params.get('priority');
+    if (priority !== null) next.priority = /^[0-3]$/.test(priority) ? Number(priority) as TaskPriority : undefined;
+    for (const field of ['due_from', 'due_to'] as const) {
+      const date = params.get(field);
+      if (date !== null) next[field] = dayjsToNaturalDate(naturalDateToDayjs(date)) ?? undefined;
+    }
+    if (next.due_from && next.due_to && next.due_from > next.due_to) {
+      next.due_from = base.due_from;
+      next.due_to = base.due_to;
+    }
+    if (params.has('overdue')) next.overdue = filterBool(params.get('overdue') ?? '') || undefined;
+    if (params.has('include_archived')) next.include_archived = filterBool(params.get('include_archived') ?? '') || undefined;
+    return next;
+  },
+};
+
+const defaultQuery: PlanViewQuery = {};
+
+export function usePlanFilters(currentUserId: string | null, page: 'personal' | 'group', groupId = '') {
+  const cache = usePageFilters(`plans/${page}`, defaultQuery, planSearch, groupId);
+  const [draft, setDraft] = React.useState<{ identity: string; form: PlanFilterForm }>();
+  const query = cache.value;
+  const form = draft?.identity === cache.identity ? draft.form : planFiltersFromQuery(query, currentUserId);
 
   function updateFilters(next: PlanFilterForm) {
-    setForm(next);
-    if (
-      next.due_from?.isValid() === false ||
-      next.due_to?.isValid() === false ||
-      planFilterDateError(next)
-    ) {
-      return;
-    }
-    setQuery(buildPlanQuery(next, currentUserId));
+    setDraft({ identity: cache.identity, form: next });
+    if (next.due_from?.isValid() === false || next.due_to?.isValid() === false || planFilterDateError(next)) return;
+    cache.update(buildPlanQuery(next, currentUserId));
   }
 
-  function resetFilters() {
-    updateFilters(DEFAULT_PLAN_FILTERS);
-    // 清除日期组件内部尚未提交给表单的输入片段。
-    setDateResetKey((key) => key + 1);
+  function resetFilters(options?: { additionalScope?: string; extraSearchKeys?: readonly string[] }) {
+    setDraft(undefined);
+    cache.reset(options);
   }
 
-  return { form, query, updateFilters, resetFilters, dateResetKey };
+  function clearProject() {
+    setDraft(undefined);
+    cache.update((previous) => ({ ...previous, project_id: undefined }));
+  }
+
+  return { form, query, updateFilters, resetFilters, clearProject, dateResetKey: `${cache.identity}:${cache.revision}` };
 }
 
 export interface PlanFiltersProps {
   value: PlanFilterForm;
   onChange: (next: PlanFilterForm) => void;
-  dateResetKey: number;
+  dateResetKey: string;
   /** 项目下拉的选项来源：**未筛选那次**响应的 `projects`（见 usePlanView） */
   projectOptions: PlanProject[];
   /** 组内计划传入工作组选择器；个人计划不传 */
@@ -204,7 +242,7 @@ export default function PlanFilters({
               select
               size="small"
               label="项目"
-              value={value.project_id}
+              value={projectOptions.some((option) => option.id === value.project_id) ? value.project_id : ''}
               onChange={(event) => patch({ project_id: event.target.value })}
               sx={filterItemSx(130)}
               // 空值也显示占位文案 + 标签常驻凹槽：否则同一行里"有值的下拉"标签会浮在框外，
@@ -254,6 +292,18 @@ export default function PlanFilters({
               ))}
             </TextField>
 
+            <TextField
+              select
+              size="small"
+              label="项目类型"
+              value={value.project_kind}
+              onChange={(event) => patch({ project_kind: event.target.value as ProjectKind | '' })}
+              sx={filterItemSx(130)}
+              slotProps={{ inputLabel: { shrink: true }, select: { displayEmpty: true } }}
+            >
+              <MenuItem value="">不限</MenuItem>
+              {PROJECT_KIND_OPTIONS.map((option) => <MenuItem key={option.value} value={option.value}>{option.label}</MenuItem>)}
+            </TextField>
             <TextField
               select
               size="small"
@@ -377,7 +427,7 @@ export default function PlanFilters({
                   onChange={(event) => patch({ overdue: event.target.checked })}
                 />
               }
-              label="只看逾期"
+              label="只看逾期任务"
               sx={{ m: 0 }}
             />
             <FormControlLabel

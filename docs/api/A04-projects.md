@@ -57,8 +57,23 @@
     "created_by": "01a1290b-0ae8-7046-9106-30f2d07815c1",
     "status": "not_started",
     "visibility": "private",
+    "kind": "scheduled",
     "start_date": "2026-10-01",
     "end_date": "2026-10-31",
+    "owner": {
+      "user_id": "01a1290b-0ae8-7046-9106-30f2d07815c1",
+      "username": "alice",
+      "display_name": "Alice"
+    },
+    "is_overdue": false,
+    "can_upload_attachment": true,
+    "can_create_task": true,
+    "completed_at": null,
+    "archive_source": null,
+    "pre_archive_status": null,
+    "auto_archive_enabled": false,
+    "auto_archive_due_at": null,
+    "auto_archive_exempt_at": null,
     "color": "#336699",
     "archived_at": null,
     "progress": 0,
@@ -79,10 +94,22 @@
 | `created_by` | string(UUID) | 创建者用户 id。**它不是持有者**——创建者可以在端点 8 把持有者转给别人 |
 | `status` | string | `not_started` \| `in_progress` \| `paused` \| `completed` \| `archived` \| `cancelled` |
 | `visibility` | string | `private` \| `group_readonly` \| `group_editable` |
-| `start_date` / `end_date` | string(date) | `YYYY-MM-DD`；恒有 `end_date >= start_date` |
+| `kind` | string | `scheduled` 有期限，`open_ended` 无期限 |
+| `start_date` | string(date) | 自然日 `YYYY-MM-DD` |
+| `end_date` | string(date) \| null | 有期限项目的结束日不小于开始日。无期限项目为 `null` |
+| `owner` | object \| null | 当前项目持有者，含 `user_id`、`display_name`、`username` |
+| `is_overdue` | boolean | 有期限、无未删除任务、未归档且未开始或进行中的项目，结束日早于业务日时为真 |
+| `can_upload_attachment` | boolean | 当前请求者在该项目下上传附件的能力 |
+| `can_create_task` | boolean | 当前请求者可向项目分配新任务 |
+| `completed_at` | string(timestamp) \| null | 本轮连续处于已完成状态的起点。历史未知时刻为空 |
+| `archive_source` | string \| null | `manual` 手动归档，`automatic` 自动归档 |
+| `pre_archive_status` | string \| null | 归档前状态，历史未知值为空 |
+| `auto_archive_enabled` | boolean | 部署当前是否启用自动归档 |
+| `auto_archive_due_at` | string(timestamp) \| null | 已完成且适用自动归档时，达到归档条件的时刻 |
+| `auto_archive_exempt_at` | string(timestamp) \| null | 首次成功解除归档的时刻。非空即永久豁免自动归档 |
 | `color` | string \| null | 展示色（自由文本，≤32 字符，如 `#336699`） |
 | `archived_at` | string(timestamp) \| null | 归档瞬时时间；"是否归档"的判定是 `status == "archived"` **或** `archived_at != null`（任一成立即视为归档） |
-| `progress` | number | 持久化的 0–100 整数有效进度：无任务时手工，有任务时按有效根任务等权汇总；内部小数仅在展示时取整 |
+| `progress` | number \| null | 有期限项目为 0–100 整数。无期限项目为 `null` |
 | `has_tasks` | boolean | 只读结构标志：是否存在未删除任务；全取消仍为 true |
 | `overdue_task_count` | number | **派生**：`end_date < 今天` 且状态为 `not_started`/`in_progress` 的未删除任务数。"今天"按**请求者时区**计算（《S02》§5 的加强项） |
 | `membership_role` | string \| null | **派生**：当前请求者在本项目的角色（`owner`/`member`）；非项目成员（含仅靠组内共享可见者、以及不具成员身份的系统管理员）为 `null` |
@@ -91,13 +118,19 @@
 刻意**不返回**：
 
 - `created_at`：项目详情与列表都不返回。`sort` 允许按 `created_at` 排序，但拿不到该值（要按时间展示只能自己记录）。
-- `is_archived` / `is_read_only` / `my_role` / `owner_id` / `task_count`：这些是**计划视图**的投影字段（《A06》），`/projects/*` 不返回。判断归档用上面那条规则；要拿持有者请在成员列表里找 `role == "owner"`。
+- `is_archived` / `is_read_only` / `my_role` / `owner_id` / `task_count`：这些是**计划视图**的投影字段（《A06》），`/projects/*` 不返回。判断归档使用 `status` 和 `archived_at`，持有者由 `owner` 投影提供。
 
 ### 状态/进度与结构切换
 
-`has_tasks=false` 时允许管理者手工维护状态和整数进度，新建默认为 not_started/0；只给 progress 按 0 / 1–99 / 100 推导状态，显式 status 优先且不反向改进度。`has_tasks=true` 时普通 status/progress 字段一律拒绝，包含原值也不例外；不拒绝其他有权限的资料修改。
+无任务时两种项目均由管理者维护状态。有期限项目仅提交进度时按 0 / 1–99 / 100 推导状态，进行中项目保存 0% 时保留进行中。显式状态优先，进度沿用提交值或现值。
 
-任务树按 [S01 §5.4.1](../S01-需求文档.md#541-层级状态与进度) 逐层汇总，取消分支不计入进度平均，全部取消为 cancelled/0。删除父任务后仍存活子任务作为有效根；移走/删除最后任务后保留最后汇总展示值恢复手工。子任务变更会推进项目版本，提交资料编辑前应刷新。
+两种有任务的项目均按完整任务树逐层汇总状态，有期限项目同时汇总百分比。取消分支不计入有效进度，全部取消时项目为 `cancelled`。删除父任务后仍存活的子任务作为有效根。移走或删除最后一个任务后，项目沿用最后汇总的状态及适用进度，并恢复手工维护。任务变更可能推进项目版本。 [层级汇总规则](../S01-需求文档.md#541-层级状态与进度)
+
+未归档、未开始、无人工覆盖且 `has_tasks=false` 的项目在到达开始日后可自动开始。两种项目均按持久化的任务结构判定。业务自然日与项目逾期共用 `PROJECTS_BUSINESS_TIMEZONE`，默认为 `Asia/Shanghai`。显式改回未开始时，已到开始日的项目会记录人工覆盖，实际改期后重新判断。
+
+两种项目连续完成满 168 小时后可自动归档。尚未归档时可按权限新增、复制或维护任务，项目离开 `completed` 时清除本轮计时。手动与自动归档均保存归档前状态。成功解除归档后永久豁免自动归档，有任务的项目重新汇总，无任务的项目采用 PATCH 提交的状态。
+
+`PROJECTS_AUTO_START_ENABLED` 与 `PROJECTS_AUTO_ARCHIVE_ENABLED` 分别控制后台任务，默认关闭。`go run ./cmd/api -preview-project-lifecycle` 按当前连接的数据库列出候选。设置 `PROJECTS_OPEN_ENDED_CREATION_ENABLED=false` 可以暂停创建无期限项目，已有项目仍可按其类型读写。
 
 ## 项目成员对象
 
@@ -146,8 +179,9 @@
 | --- | --- | --- | --- | --- |
 | `name` | string | 是 | 去首尾空白后非空，1–200 字符 | 项目名称 |
 | `group_id` | string(UUID) | 是 | 组必须存在且状态为 `active` | 归属工作组 |
-| `start_date` | string(date) | 否（见备注） | `YYYY-MM-DD`，不得晚于 `end_date` | 开始日期 |
-| `end_date` | string(date) | 否（见备注） | `YYYY-MM-DD`，不得早于 `start_date` | 结束日期 |
+| `kind` | string | 否 | `scheduled` 或 `open_ended` | 省略时为有期限，创建后固定 |
+| `start_date` | string(date) | 无期限必填 | `YYYY-MM-DD` | 开始日期 |
+| `end_date` | string(date) \| null | 有期限必填 | 有期限不得早于开始日，无期限应为空或省略 | 结束日期 |
 | `description` | string \| null | 否 | ≤4000 字符；空串按"未提供"处理（存 `null`） | 描述 |
 | `visibility` | string | 否（默认 `private`） | `private` \| `group_readonly` \| `group_editable` | 共享级别 |
 | `color` | string \| null | 否 | ≤32 字符；空串按"未提供"处理 | 展示色 |
@@ -196,7 +230,8 @@
 | `status` | string | 固定 `not_started` |
 | `visibility` | string | 请求提供的值；省略时为 `private` |
 | `archived_at` | null | 新项目未归档 |
-| `progress` / `overdue_task_count` | number | 恒为 `0`（新项目没有任务） |
+| `progress` | number \| null | 新建有期限项目为 `0`，无期限项目为 `null` |
+| `overdue_task_count` | number | 新建项目为 `0` |
 | `membership_role` | string | 固定 `owner`（创建者即持有者） |
 | 其余字段 | — | `name`/`description`/`created_by`/`group_id`/`start_date`/`end_date`/`color`/`updated_at`，语义见"项目对象" |
 
@@ -217,7 +252,7 @@
 - **校验顺序**（决定你看到哪个错误）：绑定请求体（`400`/`422`）→ 字段归一化（`400 invalid_date_range` 优先于 `422`）→ 归属组存在性/状态/成员身份（`422`/`409`/`403`）→ 写库。
 - **副作用**：创建项目与写入 `project_members(owner)` 在**同一事务**内完成，不存在"有项目但没有持有者"的中间状态；同一事务内还写一条操作记录（`object_type = project`、`action = created`，见《A09》）。不产生任何提醒。
 - **幂等**：不幂等，也不接受 `Idempotency-Key`；重复提交会创建两个项目。
-- **`start_date`/`end_date` 必须由客户端提供**：字段在实现里没有"必填"标记，也没有默认值，省略时按 Go 零值日期 `0001-01-01` 写入并返回 `201`（数据库约束仍然成立）。契约未规定省略行为，详见文末"不确定或契约未写清的点"。
+- 有期限项目建议同时传入两端日期。为兼容旧调用，有期限项目省略开始日时沿用 `0001-01-01`。
 
 ## 2. `POST /api/v1/projects/query`
 
@@ -239,9 +274,10 @@
 | `include_archived` | boolean | `false` | — | 为真时把归档项目纳入候选集 |
 | `page` | number | `1` | `>= 1`，越界 `400` | 页码 |
 | `page_size` | number | `20` | `1..100`，越界 `400` | 每页条数 |
+| `kind` | string | 无 | `scheduled` 或 `open_ended` | 按项目类型筛选 |
 | `sort` | string | `end_date`（升序） | 白名单见下；未知或重复字段 → `400`（`fields.sort`） | 排序表达式，逗号分隔多字段，前缀 `-` 表示降序 |
 
-`sort` 白名单：`name`、`status`、`visibility`、`start_date`、`end_date`、`created_at`、`updated_at`。
+`sort` 白名单：`name`、`status`、`kind`、`visibility`、`start_date`、`end_date`、`created_at`、`updated_at`。空结束日在两个方向中均置底。
 服务端始终追加 `id` 作为次级排序键，因此翻页不重不漏（《S02》§2.5）。
 
 请求体示例：
@@ -390,11 +426,11 @@
 | --- | --- | --- | --- | --- |
 | `name` | string | 否 | 去首尾空白后非空，1–200 字符 | 项目名称 |
 | `description` | string \| null | 否 | ≤4000 字符；**空串表示清空**（存 `null`） | 描述 |
-| `status` | string | 否 | 六种项目状态之一；普通修改仅 has_tasks=false 时允许 | 手工状态；归档时只提交非 archived 的值表示解除归档 |
-| `progress` | integer | 否 | 0–100；仅 has_tasks=false 且未归档可写 | 只提供进度时推导状态，显式 status 优先 |
+| `status` | string | 否 | 六种项目状态之一。仅无任务时允许手工状态 | 归档时单独提交非 `archived` 的状态与版本即可解除归档 |
+| `progress` | integer | 否 | 0–100。仅未归档且无任务的有期限项目可写 | 只提供进度时推导状态，进行中保存 0% 时保留状态，显式状态优先 |
 | `visibility` | string | 否 | `private` \| `group_readonly` \| `group_editable` | 共享级别 |
-| `start_date` | string(date) | 否 | 与现有 `end_date` 合并后必须 `start <= end` | 开始日期 |
-| `end_date` | string(date) | 否 | 与现有 `start_date` 合并后必须 `start <= end` | 结束日期 |
+| `start_date` | string(date) | 否 | 有期限项目用合并后的日期校验 `start <= end` | 开始日期 |
+| `end_date` | string(date) \| null | 否 | 有期限项目合并后必须有有效结束日，无期限项目应为空或省略 | 结束日期 |
 | `color` | string \| null | 否 | ≤32 字符；**空串表示清空** | 展示色 |
 | `expected_updated_at` | string(timestamp) | **是** | 必须等于当前 `updated_at`（UTC ISO 8601，原样回传） | 乐观并发版本 |
 
@@ -448,16 +484,16 @@
 | `404` | `project_not_found` | 项目 id 在库中不存在 |
 | `409` | `conflict` | 项目处于归档只读状态（`fields.project_id`） |
 | `409` | `version_conflict` | `expected_updated_at` 与当前版本不一致 |
-| `422` | `validation_error` | `name` 空白或超长、`status`/`visibility` 不在枚举内、`description`/`color` 超长；progress 非 0–100；有任务时试图写普通状态/进度（fields.progress）；缺少 `expected_updated_at`；请求体含契约未定义字段 |
+| `422` | `validation_error` | 字段内容、枚举、版本或类型校验失败。无期限项目拒绝百分比（`fields.progress`）和有任务时的手工状态（`fields.status`）。有任务的有期限项目拒绝普通状态或进度（`fields.progress`） |
 
 **备注**：
 
-- **归档只读与解除归档**：归档后普通编辑返回 409。解除归档仅允许 status（非 archived）和 expected_updated_at，不得捆绑资料、日期、共享级别或 progress；成功清空 archived_at。有任务时恢复汇总状态，所提交 status 只是解除归档信号；无任务时采用该状态且保留进度。
+- **归档只读与解除归档。** 归档后普通编辑返回 409。解除归档只提交非 `archived` 的 `status` 与 `expected_updated_at`。成功后清空归档字段并写入永久豁免。有任务时恢复任务汇总，无任务时采用提交的恢复状态。
 - **空写入会成功**：只提交 `expected_updated_at`（不带任何可改字段）也会返回 `200` 并推进 `updated_at`。服务端**没有**"至少一个可改字段"的校验（该规则只见于 Users 域的 `PATCH /users/{user_id}`，《A02》），因此不要让前端在"什么都没改"时提交请求，否则别人的版本会无谓失效。
 - **清空语义**：`description`、`color` 传空串等价于置 `null`（响应里为 `null`）。这一点与 Tasks 域的 `description` 不同（见《A05》端点 4）。
-- **版本校验是原子 CAS**：版本条件写在 `UPDATE ... WHERE updated_at = $n` 里，`0` 行更新后再补一次纯存在性查询，用于区分 `404`（不存在）与 `409 version_conflict`（《S02》§2.6）。
+- **版本校验。** 在写入事务内先锁定项目行，再复核授权和 `expected_updated_at`。不存在时返回 `404`，版本不符时返回 `409 version_conflict`。 [通用版本协议](../S02-HTTP接口契约.md)
 - **副作用**：写一条 `action = updated` 的操作记录；本次包含 `visibility` 时额外写一条 `action = shared` 记录（便于回答"为什么这个项目突然对全组可见"）。两者与业务写在同事务。
-- **兼容边界**：仅无任务项目的普通 PATCH 仍接受 status=archived，此时不会补写 archived_at，但仍按归档只读；前端统一使用端点 5 归档。有任务项目普通写 status（包括 archived）返回 422。
+- **兼容边界**：仅无任务项目的普通 PATCH 仍接受 status=archived，此时同样写入 `archived_at`、手动归档来源和归档前状态。前端通过端点 5 归档。
 
 ## 5. `POST /api/v1/projects/{project_id}/archive`
 
@@ -511,7 +547,7 @@
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `status` | string | `archived`（端点 5 是唯一会同时写 `status` 与 `archived_at` 的入口） |
+| `status` | string | `archived` |
 | `archived_at` | string(timestamp) | 非空；与 `status` 一起表达"已归档" |
 | 其余字段 | — | 与"项目对象"一致 |
 
@@ -777,7 +813,6 @@
 
 | 点 | 说明 |
 | --- | --- |
-| 创建项目时省略 `start_date` / `end_date`（契约未规定，按实现描述） | 两个字段在绑定结构上**没有必填标记**，服务端也没有默认值：省略时按 Go 零值日期 `0001-01-01` 写入并返回 `201`（数据库 `DATE NOT NULL` 与 `end_date >= start_date` 都成立）。《S02》§4.5 把两个日期列为创建字段，但未规定省略行为。**建议前端恒传两个日期**；若要把"缺失即 `422`"定成契约，属于契约新增项。 |
 | `group_id` / `user_id` 不是合法 UUID | 本域只有**路径参数**（`project_id`、`user_id`）与列表筛选参数（`owner_id`、`group_id`）做了前置 UUID 校验（返回 `400`）。请求体里的 `group_id`（端点 1）与 `user_id`（端点 7）**没有**前置校验：非 UUID 字符串会直达数据库并触发 PostgreSQL `22P02`，最终兜底为 `500 internal_error`。与《A07》记录的"附件域路径参数"情形同类。 |
 | 归档能否解除 | 已明确：复用端点 4 的单独 status + expected_updated_at 请求；清空 archived_at，有任务时恢复汇总，不能捆绑普通编辑。 |
 | 只提交 `expected_updated_at` 的空写入 | 服务端不校验"至少一个可改字段"，空写入返回 `200` 并推进 `updated_at`，会让其它客户端的版本失效。该规则只写进了 Users 域（《A02》），Projects 域契约未提。 |
@@ -785,4 +820,4 @@
 | "无权"的错误码不一致 | 项目更新/归档对"不是持有者也不是系统管理员"返回 `403 permission_denied`——**项目对请求者不可见时也是 `403`**（相当于对外区分了"项目 id 存在"与"不存在"）；成员管理端点（7/8/9）对同一类请求者返回 `404 project_not_found`。契约未统一这两处，前端需按接口分别处理。 |
 | 归档项目上的写入报错顺序 | 端点 4/5 的归档检查在权限检查**之后**：非持有者操作已归档项目会先得到 `403`，而不是 `409`。前端若要展示"项目已归档，不可修改"，请仅在确认自己有管理权后再依赖这个提示。 |
 | 日期/时间字符串格式非法的错误码 | `httpapi.Date` / `Timestamp` 的自定义解析错误既不是 `json.SyntaxError` 也不是 `UnmarshalTypeError`，会落到请求体解析的兜底分支：`400 invalid_request`，`fields.body = "请求体无法解析"`——**具体字段名不会出现在 `fields` 里**。《S02》§2.7 只规定了"未知字段"（`422`）与"多个 JSON 值"（`400`），未规定这一情形。 |
-| `paused` 状态语义 | 仅无任务项目可手工暂停，不随日期推进；有任务项目状态由树汇总。归档独立处理。 |
+| `paused` 状态语义 | 两种项目在无任务时可手工暂停。自动开始只处理无任务且未开始的项目。 |

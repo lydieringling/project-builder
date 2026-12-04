@@ -17,14 +17,29 @@ import (
 // projectColumns 是 projects 表的显式列清单。
 const projectColumns = `p.id, p.name, p.description, p.created_by, p.group_id,
 	p.status, p.visibility, p.start_date, p.end_date, p.color, p.archived_at,
-	p.created_at, p.updated_at, p.progress, p.has_tasks`
+	p.created_at, p.updated_at, p.progress, p.has_tasks, p.kind, p.auto_start_blocked,
+	p.completed_at, p.auto_archive_exempt_at, p.archive_source, p.pre_archive_status`
 
 // projectReturningColumns 与 projectColumns 相同，但不带表别名。
 //
 // INSERT/UPDATE 的 RETURNING 子句没有 FROM 别名，写 p.id 会报
 // "missing FROM-clause entry for table p"。
 const projectReturningColumns = `id, name, description, created_by, group_id,
-	status, visibility, start_date, end_date, color, archived_at, created_at, updated_at, progress, has_tasks`
+	status, visibility, start_date, end_date, color, archived_at, created_at, updated_at, progress, has_tasks,
+	kind, auto_start_blocked, completed_at, auto_archive_exempt_at, archive_source, pre_archive_status`
+
+const projectViewerColumns = `
+	pm.id, pm.project_id, pm.user_id, pm.role, pm.created_at,
+	gm.role, gm.status, g.status, COALESCE(actor.system_role, ''),
+	owner.user_id, owner_user.display_name, owner_user.username`
+
+const projectViewerJoins = `
+	JOIN groups g ON g.id = p.group_id
+	LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = $2
+	LEFT JOIN group_members gm ON gm.group_id = p.group_id AND gm.user_id = $2
+	LEFT JOIN users actor ON actor.id = $2
+	LEFT JOIN project_members owner ON owner.project_id = p.id AND owner.role = 'owner'
+	LEFT JOIN users owner_user ON owner_user.id = owner.user_id`
 
 // projectDerivedColumns keeps overdue counts request-timezone dependent.
 const projectDerivedColumns = `
@@ -42,15 +57,30 @@ type ProjectRecord struct {
 	Status      string
 	Visibility  string
 	StartDate   time.Time
-	EndDate     time.Time
+	EndDate     *time.Time
 	Color       *string
 	ArchivedAt  *time.Time
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 
-	Progress         int
-	HasTasks         bool
-	OverdueTaskCount int
+	Progress            int
+	HasTasks            bool
+	OverdueTaskCount    int
+	Kind                string
+	Owner               *domain.UserSummary
+	AutoStartBlocked    bool
+	CompletedAt         *time.Time
+	AutoArchiveExemptAt *time.Time
+	ArchiveSource       *string
+	PreArchiveStatus    *string
+	IsOverdue           bool
+	CanUploadAttachment bool
+	CanCreateTask       bool
+	AutoArchiveEnabled  bool
+
+	// ActorActive is used by attachment authorization when a session's user
+	// changes status between the start of an upload and the final write.
+	ActorActive bool
 
 	// Membership 是当前请求用户在本项目的成员关系；nil 表示不是项目成员。
 	Membership *MemberRecord
@@ -76,6 +106,7 @@ func (r ProjectRecord) ToDomain() domain.Project {
 		Description:      r.Description,
 		CreatedBy:        r.CreatedBy,
 		GroupID:          r.GroupID,
+		Kind:             r.Kind,
 		Status:           r.Status,
 		Visibility:       r.Visibility,
 		StartDate:        r.StartDate,
@@ -83,6 +114,7 @@ func (r ProjectRecord) ToDomain() domain.Project {
 		Color:            r.Color,
 		ArchivedAt:       r.ArchivedAt,
 		Progress:         r.Progress,
+		HasTasks:         r.HasTasks,
 		OverdueTaskCount: r.OverdueTaskCount,
 	}
 }
@@ -136,8 +168,9 @@ type CreateProjectParams struct {
 	CreatedBy   string
 	GroupID     string
 	Visibility  string
+	Kind        string
 	StartDate   time.Time
-	EndDate     time.Time
+	EndDate     *time.Time
 	Color       *string
 	MemberID    string
 	// Audit 是要在同一事务里写下的一条操作记录；nil 表示不记。
@@ -149,6 +182,7 @@ type CreateProjectParams struct {
 type ProjectUpdateParams struct {
 	Progress        *int
 	ID              string
+	ActorID         string
 	Name            *string
 	Description     *string
 	DescriptionSet  bool
@@ -156,11 +190,12 @@ type ProjectUpdateParams struct {
 	Visibility      *string
 	StartDate       *time.Time
 	EndDate         *time.Time
+	EndDateSet      bool
 	Color           *string
 	ColorSet        bool
-	ArchivedAt      *time.Time
-	ArchivedAtSet   bool
 	ExpectedUpdated time.Time
+	Today           time.Time
+	BusinessDay     time.Time
 	// Audit 见 CreateProjectParams 的说明。
 	Audit *apperr.AuditWrite
 	// ShareAudit 是"共享级别变更"这一条独立记录（契约 4.10 的 shared 动作）。
@@ -174,6 +209,7 @@ type ListFilter struct {
 	UserID  string
 	GroupID *string
 	Status  *string
+	Kind    *string
 	OwnerID *string
 	Name    *string
 	// IncludeArchived 控制是否包含归档项目。
@@ -252,19 +288,14 @@ func (r *Repository) CreateProjectInTx(ctx context.Context, params CreateProject
 		const insert = `
 			INSERT INTO projects (
 				id, name, description, created_by, group_id,
-				visibility, start_date, end_date, color
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+				visibility, start_date, end_date, color, kind
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 			RETURNING ` + projectReturningColumns
 
 		if err := tx.QueryRow(ctx, insert,
 			params.ID, params.Name, params.Description, params.CreatedBy, params.GroupID,
-			params.Visibility, params.StartDate, params.EndDate, params.Color,
-		).Scan(
-			&created.ID, &created.Name, &created.Description, &created.CreatedBy,
-			&created.GroupID, &created.Status, &created.Visibility,
-			&created.StartDate, &created.EndDate, &created.Color, &created.ArchivedAt,
-			&created.CreatedAt, &created.UpdatedAt, &created.Progress, &created.HasTasks,
-		); err != nil {
+			params.Visibility, params.StartDate, params.EndDate, params.Color, params.Kind,
+		).Scan(created.columns()...); err != nil {
 			return apperr.Translate(err, constraintMap)
 		}
 
@@ -275,6 +306,13 @@ func (r *Repository) CreateProjectInTx(ctx context.Context, params CreateProject
 		if _, err := tx.Exec(ctx, insertOwner, params.MemberID, params.ID, params.CreatedBy); err != nil {
 			return apperr.Translate(err, constraintMap)
 		}
+		var owner domain.UserSummary
+		owner.UserID = params.CreatedBy
+		if err := tx.QueryRow(ctx, `SELECT display_name, username FROM users WHERE id=$1`, params.CreatedBy).
+			Scan(&owner.DisplayName, &owner.Username); err != nil {
+			return err
+		}
+		created.Owner = &owner
 
 		// 审计与业务在同一个事务里：业务回滚则记录也不存在。
 		return params.Audit.Flush(ctx, tx)
@@ -285,62 +323,55 @@ func (r *Repository) CreateProjectInTx(ctx context.Context, params CreateProject
 	return created, nil
 }
 
-// FindProjectForUser 查询项目并附带当前用户的项目成员与组员关系。
-func (r *Repository) FindProjectForUser(ctx context.Context, projectID, userID string, today time.Time) (ProjectRecord, error) {
-	query := `
-		SELECT ` + projectColumns + `,` + projectDerivedColumns + `,
-		       pm.id, pm.project_id, pm.user_id, pm.role, pm.created_at,
-		       gm.role, gm.status,
-		       g.status,
-		       COALESCE(actor.system_role, '')
-		  FROM projects p
-		  JOIN groups g ON g.id = p.group_id
-		  LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = $2
-		  LEFT JOIN group_members gm ON gm.group_id = p.group_id AND gm.user_id = $2
-		  LEFT JOIN users actor ON actor.id = $2
-		 WHERE p.id = $3`
+func (r *ProjectRecord) columns() []any {
+	return []any{
+		&r.ID, &r.Name, &r.Description, &r.CreatedBy, &r.GroupID, &r.Status, &r.Visibility,
+		&r.StartDate, &r.EndDate, &r.Color, &r.ArchivedAt, &r.CreatedAt, &r.UpdatedAt, &r.Progress,
+		&r.HasTasks, &r.Kind, &r.AutoStartBlocked, &r.CompletedAt, &r.AutoArchiveExemptAt,
+		&r.ArchiveSource, &r.PreArchiveStatus,
+	}
+}
 
+func scanProjectForUser(row pgx.Row, userID string) (ProjectRecord, error) {
 	var record ProjectRecord
 	var memberID, memberProjectID, memberUserID, memberRole *string
 	var memberCreatedAt *time.Time
-	var groupMemberRole, groupMemberStatus *string
-
-	err := r.pool.QueryRow(ctx, query, today, userID, projectID).Scan(
-		&record.ID, &record.Name, &record.Description, &record.CreatedBy,
-		&record.GroupID, &record.Status, &record.Visibility,
-		&record.StartDate, &record.EndDate, &record.Color, &record.ArchivedAt,
-		&record.CreatedAt, &record.UpdatedAt, &record.Progress, &record.HasTasks,
-		&record.OverdueTaskCount,
+	var groupRole, groupStatus, ownerID, ownerName, ownerUsername *string
+	err := row.Scan(append(record.columns(), &record.OverdueTaskCount,
 		&memberID, &memberProjectID, &memberUserID, &memberRole, &memberCreatedAt,
-		&groupMemberRole, &groupMemberStatus,
-		&record.GroupStatus,
-		&record.ActorSystemRole,
-	)
+		&groupRole, &groupStatus, &record.GroupStatus, &record.ActorSystemRole,
+		&ownerID, &ownerName, &ownerUsername, &record.ActorActive)...)
 	if err != nil {
-		if apperr.IsNoRows(err) {
-			return ProjectRecord{}, notFound()
+		return ProjectRecord{}, err
+	}
+	if memberID != nil {
+		record.Membership = &MemberRecord{
+			ID: *memberID, ProjectID: derefString(memberProjectID), UserID: derefString(memberUserID),
+			Role: derefString(memberRole), CreatedAt: derefTime(memberCreatedAt),
 		}
+	}
+	if groupRole != nil && groupStatus != nil {
+		record.GroupMembership = &GroupMemberRecord{
+			GroupID: record.GroupID, UserID: userID, Role: *groupRole, Status: *groupStatus,
+		}
+	}
+	if ownerID != nil {
+		record.Owner = &domain.UserSummary{UserID: *ownerID, DisplayName: derefString(ownerName), Username: derefString(ownerUsername)}
+	}
+	return record, nil
+}
+
+// FindProjectForUser queries the project and its viewer-specific permission facts.
+func (r *Repository) FindProjectForUser(ctx context.Context, projectID, userID string, today time.Time) (ProjectRecord, error) {
+	const query = `SELECT ` + projectColumns + `,` + projectDerivedColumns + `,` +
+		projectViewerColumns + `,COALESCE(actor.status = 'active', false) FROM projects p` + projectViewerJoins + ` WHERE p.id = $3`
+	record, err := scanProjectForUser(apperr.TransactionReader(ctx, r.pool).QueryRow(ctx, query, today, userID, projectID), userID)
+	if apperr.IsNoRows(err) {
+		return ProjectRecord{}, notFound()
+	}
+	if err != nil {
 		return ProjectRecord{}, fmt.Errorf("查询项目失败: %w", err)
 	}
-
-	if memberID != nil && memberUserID != nil && memberRole != nil {
-		record.Membership = &MemberRecord{
-			ID:        *memberID,
-			ProjectID: derefString(memberProjectID),
-			UserID:    *memberUserID,
-			Role:      *memberRole,
-			CreatedAt: derefTime(memberCreatedAt),
-		}
-	}
-	if groupMemberRole != nil && groupMemberStatus != nil {
-		record.GroupMembership = &GroupMemberRecord{
-			GroupID: record.GroupID,
-			UserID:  userID,
-			Role:    *groupMemberRole,
-			Status:  *groupMemberStatus,
-		}
-	}
-
 	return record, nil
 }
 
@@ -370,14 +401,9 @@ func (r *Repository) CountProjects(ctx context.Context, filter ListFilter) (int,
 //   - 分页在 SQL 层完成（LIMIT/OFFSET），不把全量结果载入内存后切片；
 //   - orderBy 来自 listquery 白名单，列名硬编码。
 func (r *Repository) ListProjects(ctx context.Context, filter ListFilter, orderBy string, limit, offset int) ([]ProjectRecord, error) {
-	query := `
-		SELECT ` + projectColumns + `,` + projectDerivedColumns + `,
-		       pm.id, pm.project_id, pm.user_id, pm.role, pm.created_at,
-		       COALESCE(actor.system_role, '')
-		  FROM projects p
-		  LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = $2
-		  LEFT JOIN users actor ON actor.id = $2
-		 WHERE ` + visibleCondition(2)
+	query := `SELECT ` + projectColumns + `,` + projectDerivedColumns + `,` +
+		projectViewerColumns + `,COALESCE(actor.status = 'active', false) FROM projects p` + projectViewerJoins +
+		` WHERE ` + visibleCondition(2)
 	args := []any{filter.Today, filter.UserID}
 
 	if !filter.IncludeArchived {
@@ -396,30 +422,9 @@ func (r *Repository) ListProjects(ctx context.Context, filter ListFilter, orderB
 
 	var records []ProjectRecord
 	for rows.Next() {
-		var record ProjectRecord
-		var memberID, memberProjectID, memberUserID, memberRole *string
-		var memberCreatedAt *time.Time
-
-		if err := rows.Scan(
-			&record.ID, &record.Name, &record.Description, &record.CreatedBy,
-			&record.GroupID, &record.Status, &record.Visibility,
-			&record.StartDate, &record.EndDate, &record.Color, &record.ArchivedAt,
-			&record.CreatedAt, &record.UpdatedAt, &record.Progress, &record.HasTasks,
-			&record.OverdueTaskCount,
-			&memberID, &memberProjectID, &memberUserID, &memberRole, &memberCreatedAt,
-			&record.ActorSystemRole,
-		); err != nil {
+		record, err := scanProjectForUser(rows, filter.UserID)
+		if err != nil {
 			return nil, fmt.Errorf("读取项目行失败: %w", err)
-		}
-
-		if memberID != nil && memberUserID != nil && memberRole != nil {
-			record.Membership = &MemberRecord{
-				ID:        *memberID,
-				ProjectID: derefString(memberProjectID),
-				UserID:    *memberUserID,
-				Role:      *memberRole,
-				CreatedAt: derefTime(memberCreatedAt),
-			}
 		}
 		records = append(records, record)
 	}
@@ -429,148 +434,150 @@ func (r *Repository) ListProjects(ctx context.Context, filter ListFilter, orderB
 	return records, nil
 }
 
-// UpdateProject 以原子 CAS 更新项目并回读最新 updated_at。
-//
-// CAS 的正确写法（backend/docs/B01 5.2）：版本条件放进 WHERE，而不是先 SELECT 比较再无条件 UPDATE。
-//
-// 关于"显式提供 vs 未提供"的处理：可空列用"先判断是否提供，再两条语句"而不是
-// 单条 CASE WHEN $n。后者需要 13 个参数、且"是否提供"的布尔参数与值参数交错，
-// 极易出现位置错配（参数数量对得上、语义却错位），而这类错误不会报错，
-// 只会静默地不更新。用两段清晰的分支换取可审查性。
+// lockForManagement loads permission facts after acquiring the project lock
+// shared by the scheduler, task writers and attachment commits.
+func (r *Repository) lockForManagement(ctx context.Context, tx apperr.Querier, id, actorID string, today, expected time.Time) (ProjectRecord, error) {
+	var lockedID string
+	if err := tx.QueryRow(ctx, `SELECT id FROM projects WHERE id = $1 FOR UPDATE`, id).Scan(&lockedID); err != nil {
+		if apperr.IsNoRows(err) {
+			return ProjectRecord{}, notFound()
+		}
+		return ProjectRecord{}, err
+	}
+	record, err := r.FindProjectForUser(apperr.WithTransactionReader(ctx, tx), id, actorID, today)
+	if err != nil {
+		return ProjectRecord{}, err
+	}
+	if !domain.CanManageProject(record.ToDomain(), actorOf(record, actorID), membershipOf(record)) {
+		return ProjectRecord{}, domain.ErrPermissionDenied
+	}
+	if !record.UpdatedAt.Equal(expected) {
+		return ProjectRecord{}, domain.ErrVersionConflict
+	}
+	return record, nil
+}
+
 func (r *Repository) UpdateProject(ctx context.Context, params ProjectUpdateParams) (ProjectRecord, error) {
-	// SET 子句的静态部分：只更新"提供即覆盖"的列。
 	const query = `
 		UPDATE projects
-		   SET name        = COALESCE($3, name),
-		       status      = COALESCE($4, status),
- archived_at = CASE WHEN $4::text IS NOT NULL AND $4 <> 'archived' THEN NULL ELSE archived_at END,
-		       visibility  = COALESCE($5, visibility),
-		       start_date  = COALESCE($6, start_date),
-		       end_date    = COALESCE($7, end_date),
-		       description = CASE WHEN $8 THEN $9 ELSE description END,
-		       color       = CASE WHEN $10 THEN $11 ELSE color END,
-		       progress = COALESCE($12, progress), precise_progress = COALESCE($12::numeric, precise_progress),
-		       updated_at  = clock_timestamp()
-		 WHERE id = $1 AND updated_at = $2
-		RETURNING ` + projectReturningColumns
+		   SET name = COALESCE($2, name),
+		       status = $3::varchar,
+		       archived_at = CASE WHEN $3::varchar = 'archived' THEN archived_at END,
+		       visibility = COALESCE($4, visibility),
+		       start_date = $5,
+		       end_date = $6,
+		       description = CASE WHEN $7 THEN $8 ELSE description END,
+		       color = CASE WHEN $9 THEN $10 ELSE color END,
+		       progress = COALESCE($11, progress),
+		       precise_progress = COALESCE($11::numeric, precise_progress),
+		       auto_start_blocked = $12,
+		       updated_at = GREATEST(clock_timestamp(), updated_at + interval '1 microsecond')
+		 WHERE id = $1`
 
 	var record ProjectRecord
-	// 单语句写入也显式开事务：审计必须与业务同事务（《A09》），
-	// 而"业务成功但审计缺失"是本次实现里最需要结构性排除的失败模式。
 	err := apperr.InTx(ctx, r.pool, func(ctx context.Context, tx apperr.Querier) error {
-		var children bool
-		var archived *time.Time
-		if err := tx.QueryRow(ctx, `SELECT has_tasks, CASE WHEN status='archived' THEN COALESCE(archived_at, updated_at) ELSE archived_at END FROM projects WHERE id=$1 FOR UPDATE`, params.ID).Scan(&children, &archived); err != nil {
+		current, err := r.lockForManagement(ctx, tx, params.ID, params.ActorID, params.Today, params.ExpectedUpdated)
+		if err != nil {
 			return err
 		}
-		if archived != nil && (params.Status == nil || params.Progress != nil) {
-			return domain.ArchivedError()
-		}
-		// Restoring is a management action, never a way to bundle ordinary edits
-		// into a write against an archived project.
-		if archived != nil && (params.Status == nil || *params.Status == domain.ProjectStatusArchived ||
+		archived := current.ToDomain().IsArchived()
+		if archived && (params.Status == nil || *params.Status == domain.ProjectStatusArchived || params.Progress != nil ||
 			params.Name != nil || params.DescriptionSet || params.Visibility != nil ||
-			params.StartDate != nil || params.EndDate != nil || params.ColorSet) {
+			params.StartDate != nil || params.EndDateSet || params.ColorSet) {
 			return domain.ArchivedError()
 		}
-		if children && (params.Progress != nil || (params.Status != nil && archived == nil)) {
+		if current.Kind == domain.ProjectKindOpenEnded && params.Progress != nil {
+			return domain.ErrValidation.WithField("progress", "无期限项目没有项目百分比")
+		}
+		if current.HasTasks && (params.Progress != nil || (params.Status != nil && !archived)) {
+			if current.Kind == domain.ProjectKindOpenEnded {
+				return domain.ErrValidation.WithField("status", "状态由一级任务汇总，不可手工修改")
+			}
 			return domain.ErrValidation.WithField("progress", "状态和进度由一级任务汇总，不可手工修改")
 		}
-		if err := tx.QueryRow(ctx, query,
-			params.ID,
-			params.ExpectedUpdated,
-			params.Name,
-			params.Status,
-			params.Visibility,
-			params.StartDate,
-			params.EndDate,
-			params.DescriptionSet,
-			params.Description,
-			params.ColorSet,
-			params.Color,
-			params.Progress,
-		).Scan(
-			&record.ID, &record.Name, &record.Description, &record.CreatedBy,
-			&record.GroupID, &record.Status, &record.Visibility,
-			&record.StartDate, &record.EndDate, &record.Color, &record.ArchivedAt,
-			&record.CreatedAt, &record.UpdatedAt, &record.Progress, &record.HasTasks,
-		); err != nil {
-			// 不在这里做存在性查询：那会在事务开着的时候再借一条连接。
-			// 把"没有匹配行"原样上抛，由事务之外的 distinguishMissing 区分 404 与 409。
+
+		start, end := current.StartDate, current.EndDate
+		if params.StartDate != nil {
+			start = *params.StartDate
+		}
+		if params.EndDateSet {
+			end = params.EndDate
+		}
+		if err := domain.ValidateProjectDateRange(current.Kind, start, end); err != nil {
+			return err
+		}
+
+		status := current.Status
+		if params.Status != nil {
+			status = *params.Status
+		} else if params.Progress != nil && (*params.Progress != 0 || current.Status != domain.ProjectStatusInProgress) {
+			status = domain.ProgressStatus(*params.Progress)
+		}
+		blocked := current.AutoStartBlocked
+		if !start.Equal(current.StartDate) || !derefTime(end).Equal(derefTime(current.EndDate)) {
+			blocked = false
+		}
+		if params.Status != nil && !archived && status != domain.ProjectStatusArchived {
+			blocked = status == domain.ProjectStatusNotStarted && !start.After(params.BusinessDay)
+		}
+
+		if _, err := tx.Exec(ctx, query, params.ID, params.Name, status, params.Visibility, start, end,
+			params.DescriptionSet, params.Description, params.ColorSet, params.Color, params.Progress, blocked); err != nil {
 			return apperr.Translate(err, constraintMap)
 		}
-		if children && params.Status != nil && archived != nil {
+		if current.HasTasks && archived {
 			if _, err := tx.Exec(ctx, `SELECT refresh_project_rollup($1)`, params.ID); err != nil {
 				return err
 			}
-			if err := tx.QueryRow(ctx, `SELECT status, progress, archived_at, updated_at FROM projects WHERE id=$1`, params.ID).Scan(&record.Status, &record.Progress, &record.ArchivedAt, &record.UpdatedAt); err != nil {
-				return err
-			}
+		}
+		if _, err := tx.Exec(ctx, `SET CONSTRAINTS project_completion IMMEDIATE`); err != nil {
+			return err
+		}
+		record, err = r.FindProjectForUser(apperr.WithTransactionReader(ctx, tx), params.ID, params.ActorID, params.Today)
+		if err != nil {
+			return err
 		}
 		if err := params.Audit.Flush(ctx, tx); err != nil {
 			return err
 		}
 		return params.ShareAudit.Flush(ctx, tx)
 	})
-	if err != nil {
-		if apperr.IsNoRows(err) {
-			return ProjectRecord{}, r.distinguishMissing(ctx, params.ID)
-		}
-		return ProjectRecord{}, err
-	}
-	return record, nil
+	return record, err
 }
 
-// distinguishMissing 区分"项目不存在"与"版本冲突"。
-//
-// 与其他域一致：先做纯存在性查询，再决定 404 还是 409。
-// 全项目只使用一处存在性查询，避免"各写一份、有的传空 UUID 导致 22P02"。
-func (r *Repository) distinguishMissing(ctx context.Context, projectID string) error {
-	var exists bool
-	err := r.pool.QueryRow(ctx,
-		`SELECT EXISTS (SELECT 1 FROM projects WHERE id = $1)`, projectID).Scan(&exists)
-	if err != nil {
-		return fmt.Errorf("查询项目存在性失败: %w", err)
-	}
-	if !exists {
-		return notFound()
-	}
-	return domain.ErrVersionConflict
+// archiveLockedProject shares the same write and resulting reminder triggers
+// between the manual endpoint and automatic maintenance.
+func archiveLockedProject(ctx context.Context, tx apperr.Querier, id string, at time.Time, source string) error {
+	_, err := tx.Exec(ctx, `UPDATE projects SET status = 'archived', archived_at = $2, archive_source = $3,
+		updated_at = GREATEST(clock_timestamp(), updated_at + interval '1 microsecond') WHERE id = $1`, id, at, source)
+	return apperr.Translate(err, constraintMap)
 }
 
-// ArchiveProject 归档项目（CAS）。
-//
-// 归档同时写入 archived_at 并把 status 置为 archived：两者任一都是
-// "项目已归档"的判据（见 domain.Project.IsArchived），保持一致可避免歧义。
 func (r *Repository) ArchiveProject(
-	ctx context.Context, projectID string, expectedUpdated time.Time,
-	archivedAt time.Time, audit *apperr.AuditWrite,
+	ctx context.Context, projectID, actorID string, today, expectedUpdated, archivedAt time.Time, audit *apperr.AuditWrite,
 ) (ProjectRecord, error) {
-	const query = `
-		UPDATE projects
-		   SET status = 'archived', archived_at = $3, updated_at = now()
-		 WHERE id = $1 AND updated_at = $2
-		RETURNING ` + projectReturningColumns
-
 	var record ProjectRecord
 	err := apperr.InTx(ctx, r.pool, func(ctx context.Context, tx apperr.Querier) error {
-		if err := tx.QueryRow(ctx, query, projectID, expectedUpdated, archivedAt).Scan(
-			&record.ID, &record.Name, &record.Description, &record.CreatedBy,
-			&record.GroupID, &record.Status, &record.Visibility,
-			&record.StartDate, &record.EndDate, &record.Color, &record.ArchivedAt,
-			&record.CreatedAt, &record.UpdatedAt, &record.Progress, &record.HasTasks,
-		); err != nil {
-			return apperr.Translate(err, constraintMap)
+		current, err := r.lockForManagement(ctx, tx, projectID, actorID, today, expectedUpdated)
+		if err != nil {
+			return err
+		}
+		if current.ToDomain().IsArchived() {
+			return domain.ErrConflict.WithField("project_id", "项目已归档")
+		}
+		if err := archiveLockedProject(ctx, tx, projectID, archivedAt, "manual"); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `SET CONSTRAINTS project_completion IMMEDIATE`); err != nil {
+			return err
+		}
+		record, err = r.FindProjectForUser(apperr.WithTransactionReader(ctx, tx), projectID, actorID, today)
+		if err != nil {
+			return err
 		}
 		return audit.Flush(ctx, tx)
 	})
-	if err != nil {
-		if apperr.IsNoRows(err) {
-			return ProjectRecord{}, r.distinguishMissing(ctx, projectID)
-		}
-		return ProjectRecord{}, err
-	}
-	return record, nil
+	return record, err
 }
 
 // FindMember 查询指定项目成员。
@@ -891,6 +898,10 @@ func appendProjectFilters(query string, args []any, filter ListFilter) (string, 
 	if filter.GroupID != nil {
 		args = append(args, *filter.GroupID)
 		query += fmt.Sprintf(" AND p.group_id = $%d", len(args))
+	}
+	if filter.Kind != nil {
+		args = append(args, *filter.Kind)
+		query += fmt.Sprintf(` AND p.kind = $%d`, len(args))
 	}
 	if filter.Status != nil {
 		args = append(args, *filter.Status)

@@ -9,6 +9,7 @@ import * as React from 'react';
 import { getProjectGantt } from '@/api/planViews';
 import { toApiError, type ApiError } from '@/api/client';
 import type { GanttPayload } from '@/types/plan';
+import { useAuthStore } from '@/stores/auth';
 import { useReloadCompletion } from './useReloadCompletion';
 
 export interface UseProjectGanttResult {
@@ -20,16 +21,15 @@ export interface UseProjectGanttResult {
 }
 
 export function useProjectGantt(projectId: string | null): UseProjectGanttResult {
-  const [payload, setPayload] = React.useState<GanttPayload | null>(null);
+  const account = useAuthStore((state) => state.user?.id);
+  const scope = `${account ?? ''}:${projectId ?? ''}`;
+  const [loaded, setLoaded] = React.useState<{ scope: string; payload: GanttPayload | null; error: ApiError | null }>();
   const [loading, setLoading] = React.useState(false);
-  const [error, setError] = React.useState<ApiError | null>(null);
   const { token: reloadToken, reload, reloadAsync, settle } = useReloadCompletion();
   const requestSeq = React.useRef(0);
 
   React.useEffect(() => {
-    if (!projectId) {
-      setPayload(null);
-      setError(null);
+    if (!projectId || !account) {
       setLoading(false);
       settle(reloadToken, false);
       return undefined;
@@ -39,7 +39,7 @@ export function useProjectGantt(projectId: string | null): UseProjectGanttResult
     const seq = requestSeq.current + 1;
     requestSeq.current = seq;
     setLoading(true);
-    setError(null);
+    setLoaded((previous) => previous?.scope === scope ? { ...previous, error: null } : previous);
 
     void (async () => {
       try {
@@ -47,7 +47,7 @@ export function useProjectGantt(projectId: string | null): UseProjectGanttResult
         if (controller.signal.aborted || requestSeq.current !== seq) {
           return;
         }
-        setPayload(next);
+        setLoaded({ scope, payload: next, error: null });
         settle(reloadToken, true);
       } catch (caught) {
         if (requestSeq.current !== seq) {
@@ -56,8 +56,7 @@ export function useProjectGantt(projectId: string | null): UseProjectGanttResult
         const apiError = toApiError(caught);
         settle(reloadToken, false);
         if (apiError.code !== 'aborted') {
-          setError(apiError);
-          setPayload(null);
+          setLoaded({ scope, payload: null, error: apiError });
         }
       } finally {
         if (requestSeq.current === seq) {
@@ -67,7 +66,14 @@ export function useProjectGantt(projectId: string | null): UseProjectGanttResult
     })();
 
     return () => { controller.abort(); settle(reloadToken, false); };
-  }, [projectId, reloadToken, settle]);
+  }, [account, projectId, scope, reloadToken, settle]);
 
-  return { payload, loading, error, reload, reloadAsync };
+  const current = projectId && loaded?.scope === scope ? loaded : null;
+  return {
+    payload: current?.payload ?? null,
+    loading: Boolean(projectId) && (!current || loading),
+    error: current?.error ?? null,
+    reload,
+    reloadAsync,
+  };
 }

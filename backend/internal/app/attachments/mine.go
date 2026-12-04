@@ -67,7 +67,7 @@ func (c MineContext) permission(actor domain.User) domain.Permission {
 	}
 	permission := domain.ProjectPermission(c.Project, actor, member, c.Group, groupMember)
 	if c.Task != nil {
-		return domain.TaskPermission(*c.Task, c.Project, permission)
+		return domain.TaskPermission(*c.Task, c.Project, permission, member != nil)
 	}
 	return permission
 }

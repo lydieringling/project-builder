@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/BurntSushi/toml"
 )
@@ -42,6 +43,7 @@ type Config struct {
 	Security   SecurityConfig  `toml:"security"`
 	RateLimit  RateLimitConfig `toml:"ratelimit"`
 	Scheduler  SchedulerConfig `toml:"scheduler"`
+	Projects   ProjectsConfig  `toml:"projects"`
 
 	// Env 与 ConfigFile 记录配置来源，便于启动日志定位问题（不含敏感值）。
 	Env        string `toml:"-"`
@@ -246,6 +248,15 @@ type SchedulerConfig struct {
 	ReminderAttemptTimeoutSeconds int  `toml:"reminder_attempt_timeout_seconds"`
 }
 
+type ProjectsConfig struct {
+	BusinessTimezone         string `toml:"business_timezone"`
+	AutoStartEnabled         bool   `toml:"auto_start_enabled"`
+	AutoArchiveEnabled       bool   `toml:"auto_archive_enabled"`
+	IntervalSeconds          int    `toml:"interval_seconds"`
+	BatchSize                int    `toml:"batch_size"`
+	OpenEndedCreationEnabled bool   `toml:"open_ended_creation_enabled"`
+}
+
 // SessionTTL 返回会话有效期。
 func (c SecurityConfig) SessionTTL() time.Duration {
 	return time.Duration(c.SessionTTLSeconds) * time.Second
@@ -417,6 +428,9 @@ func defaultConfig() Config {
 			ReminderBatchSize:      100,
 			ReminderSendIntervalMS: 1000, ReminderAttemptTimeoutSeconds: 120,
 			MaxRetries: 1,
+		},
+		Projects: ProjectsConfig{
+			BusinessTimezone: "Asia/Shanghai", IntervalSeconds: 60, BatchSize: 100, OpenEndedCreationEnabled: true,
 		},
 	}
 }
@@ -591,6 +605,12 @@ func envBindings() []envBinding {
 		{"SCHEDULER_REMINDER_SEND_INTERVAL_MS", intSetter(func(c *Config) *int { return &c.Scheduler.ReminderSendIntervalMS })},
 		{"SCHEDULER_REMINDER_ATTEMPT_TIMEOUT_SECONDS", intSetter(func(c *Config) *int { return &c.Scheduler.ReminderAttemptTimeoutSeconds })},
 		{"SCHEDULER_MAX_RETRIES", intSetter(func(c *Config) *int { return &c.Scheduler.MaxRetries })},
+		{"PROJECTS_BUSINESS_TIMEZONE", stringSetter(func(c *Config) *string { return &c.Projects.BusinessTimezone })},
+		{"PROJECTS_AUTO_START_ENABLED", boolSetter(func(c *Config) *bool { return &c.Projects.AutoStartEnabled })},
+		{"PROJECTS_AUTO_ARCHIVE_ENABLED", boolSetter(func(c *Config) *bool { return &c.Projects.AutoArchiveEnabled })},
+		{"PROJECTS_INTERVAL_SECONDS", intSetter(func(c *Config) *int { return &c.Projects.IntervalSeconds })},
+		{"PROJECTS_BATCH_SIZE", intSetter(func(c *Config) *int { return &c.Projects.BatchSize })},
+		{"PROJECTS_OPEN_ENDED_CREATION_ENABLED", boolSetter(func(c *Config) *bool { return &c.Projects.OpenEndedCreationEnabled })},
 
 		{"RATELIMIT_ENABLED", boolSetter(func(c *Config) *bool { return &c.RateLimit.Enabled })},
 		{"RATELIMIT_REQUESTS_PER_MINUTE", intSetter(func(c *Config) *int { return &c.RateLimit.RequestsPerMinute })},
@@ -940,6 +960,14 @@ func (c Config) validate() error {
 	if c.Scheduler.IntervalSeconds <= 0 {
 		add("scheduler.interval_seconds 必须为正数，实际为 %d", c.Scheduler.IntervalSeconds)
 	}
+	if c.Projects.BusinessTimezone == "" || c.Projects.BusinessTimezone == "Local" {
+		add("projects.business_timezone 必须为 IANA 时区")
+	} else if _, err := time.LoadLocation(c.Projects.BusinessTimezone); err != nil {
+		add("projects.business_timezone 无效: %v", err)
+	}
+	if c.Projects.IntervalSeconds <= 0 || c.Projects.BatchSize <= 0 {
+		add("projects.interval_seconds 和 projects.batch_size 必须为正数")
+	}
 
 	// 限流：关闭时不校验取值（允许用 0 表示"不关心"），开启时两项都必须为正。
 	//
@@ -1008,6 +1036,10 @@ func (c Config) Summary() []any {
 		slog.String("bootstrap_admin_username", c.Security.BootstrapAdminUsername),
 		slog.String("bootstrap_admin_password", describeSecret(c.Security.BootstrapAdminPassword)),
 		slog.Bool("scheduler_enabled", c.Scheduler.Enabled),
+		slog.String("projects_business_timezone", c.Projects.BusinessTimezone),
+		slog.Bool("projects_auto_start_enabled", c.Projects.AutoStartEnabled),
+		slog.Bool("projects_auto_archive_enabled", c.Projects.AutoArchiveEnabled),
+		slog.Bool("projects_open_ended_creation_enabled", c.Projects.OpenEndedCreationEnabled),
 		slog.Bool("ratelimit_enabled", c.RateLimit.Enabled),
 		slog.Int("ratelimit_requests_per_minute", c.RateLimit.RequestsPerMinute),
 		slog.Int("ratelimit_burst", c.RateLimit.Burst),

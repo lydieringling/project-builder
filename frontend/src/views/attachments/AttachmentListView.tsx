@@ -21,7 +21,7 @@ import DeleteForeverIcon from '@mui/icons-material/DeleteForever';
 import type { GridColDef } from '@mui/x-data-grid';
 import LocalDataGrid from '@/components/common/LocalDataGrid';
 import { deleteAttachment, downloadAttachment, purgeAttachment, queryMyAttachments } from '@/api/attachments';
-import { queryProjects } from '@/api/projects';
+import { getProject, queryProjects } from '@/api/projects';
 import { toApiError } from '@/api/client';
 import AttachmentPreview from '@/components/attachment/AttachmentPreview';
 import PageContainer from '@/components/common/PageContainer';
@@ -30,6 +30,8 @@ import { truncatedText } from '@/components/common/TruncatedText';
 import { filterItemSx, filterRowSx } from '@/components/common/filterLayout';
 import { describeApiError, useApiError } from '@/hooks/useApiError';
 import { useDialogs } from '@/hooks/useDialogs';
+import { useManualPageFilters, type FilterSearch } from '@/hooks/usePageFilters';
+import { filterBool, filterEnum, filterId, filterParam } from '@/utils/topFilterStorage';
 import { useListQuery } from '@/hooks/useListQuery';
 import { useNotifications } from '@/hooks/useNotifications';
 import { useAuthStore } from '@/stores/auth';
@@ -39,6 +41,17 @@ import { formatForDisplay } from '@/utils/datetime';
 
 interface Filters { name: string; type: '' | 'project' | 'task'; projectId: string; deleted: 'active' | 'all' | 'deleted' }
 const EMPTY: Filters = { name: '', type: '', projectId: '', deleted: 'active' };
+const attachmentSearch: FilterSearch<Filters> = {
+  keys: ['name', 'original_name', 'type', 'container_type', 'projectId', 'project_id', 'deleted', 'include_deleted', 'deleted_only'],
+  read: (params, base) => ({
+    name: filterParam(params, 'name', 'original_name') ?? base.name,
+    type: filterEnum(filterParam(params, 'type', 'container_type'), ['', 'project', 'task']) ?? base.type,
+    projectId: filterId(filterParam(params, 'projectId', 'project_id')) ?? base.projectId,
+    deleted: filterEnum(filterParam(params, 'deleted'), ['active', 'all', 'deleted']) ??
+      (filterBool(filterParam(params, 'deleted_only')) ? 'deleted'
+        : params.has('include_deleted') ? filterBool(filterParam(params, 'include_deleted')) ? 'all' : 'active' : base.deleted),
+  }),
+};
 const SORT = ['created_at', 'updated_at', 'original_name', 'size_bytes', 'extension'];
 function bodyOf(f: Filters): MyAttachmentQueryBody {
   return { ...(f.name.trim() ? { original_name: f.name.trim() } : {}), ...(f.type ? { container_type: f.type } : {}),
@@ -53,8 +66,13 @@ export default function AttachmentListView() {
   const { show } = useNotifications();
   const dialogs = useDialogs();
   const timeZone = useAuthStore(state => state.user?.timezone);
-  const [form, setForm] = React.useState<Filters>(EMPTY);
-  const [selectedProject, setSelectedProject] = React.useState<Project | null>(null);
+  const account = useAuthStore((state) => state.user?.id);
+  const cache = useManualPageFilters('attachments', EMPTY, attachmentSearch);
+  const { draft: form, setDraft: setForm } = cache;
+  const [verified, setVerified] = React.useState<{ key: string; projects: Record<string, Project | null> }>();
+  const projectIds = [...new Set([form.projectId, cache.applied.projectId].filter(Boolean))].sort();
+  const verificationKey = JSON.stringify([account, ...projectIds]);
+  const verifiedProjects = verified?.key === verificationKey ? verified.projects : undefined;
   const [projectSearch, setProjectSearch] = React.useState('');
   const [projectOptions, setProjectOptions] = React.useState<Project[]>([]);
   const [projectsLoading, setProjectsLoading] = React.useState(false);
@@ -62,9 +80,40 @@ export default function AttachmentListView() {
   const [preview, setPreview] = React.useState<MyAttachment | null>(null);
   const [busyId, setBusyId] = React.useState<string | null>(null);
   const list = useListQuery<MyAttachment, Filters>({
-    initialFilters: EMPTY, initialSort: [{ field: 'created_at', sort: 'desc' }], sortWhitelist: SORT,
-    query: ({ filters, page, pageSize, sort }) => queryMyAttachments({ ...bodyOf(filters), page, page_size: pageSize, sort }),
+    activeFilters: cache.applied, enabled: Boolean(account) && (!cache.applied.projectId || Boolean(verifiedProjects)),
+    deps: [account], initialSort: [{ field: 'created_at', sort: 'desc' }], sortWhitelist: SORT,
+    query: ({ filters, page, pageSize, sort, signal }) => queryMyAttachments({ ...bodyOf(filters), page, page_size: pageSize, sort }, signal),
   });
+  const selectedProject = verifiedProjects?.[form.projectId] ?? projectOptions.find((option) => option.id === form.projectId) ?? null;
+
+  React.useEffect(() => {
+    if (!projectIds.length || !account) return;
+    const controller = new AbortController();
+    void Promise.all(projectIds.map(async (id) => {
+      try {
+        return [id, await getProject(id, controller.signal)] as const;
+      } catch (cause) {
+        const error = toApiError(cause);
+        if (error.isNotFound) return [id, null] as const;
+        throw error;
+      }
+    })).then((entries) => {
+      if (controller.signal.aborted) return;
+      const projects = Object.fromEntries(entries);
+      setVerified({ key: verificationKey, projects });
+      cache.update((previous) => ({
+        draft: previous.draft.projectId && projects[previous.draft.projectId] === null ? { ...previous.draft, projectId: '' } : previous.draft,
+        applied: previous.applied.projectId && projects[previous.applied.projectId] === null ? { ...previous.applied, projectId: '' } : previous.applied,
+      }));
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) {
+        setVerified({ key: verificationKey, projects: {} });
+        setProjectsError(describeApiError(error));
+      }
+    });
+    return () => controller.abort();
+  }, [verificationKey]);
+
   React.useEffect(() => {
     const controller = new AbortController();
     let cancelled = false;
@@ -76,7 +125,7 @@ export default function AttachmentListView() {
         .finally(() => { if (!cancelled) setProjectsLoading(false); });
     }, 250);
     return () => { cancelled = true; clearTimeout(timer); controller.abort(); };
-  }, [projectSearch]);
+  }, [projectSearch, account, cache.revision]);
 
   async function act(file: MyAttachment, action: 'download' | 'delete' | 'purge') {
     if (busyId) return;
@@ -137,16 +186,16 @@ export default function AttachmentListView() {
     actions={<Button variant="outlined" startIcon={<RefreshIcon />} onClick={list.reload} disabled={list.loading}>刷新</Button>}>
     <Stack spacing={2} sx={{ minWidth: 0 }}>
       <Typography variant="body2" color="text.secondary">集中管理你上传且当前可访问的附件。删除后仍占用空间，彻底删除后才会释放。</Typography>
-      <Box component="form" onSubmit={event => { event.preventDefault(); list.setFilters(form); }}>
+      <Box component="form" onSubmit={event => { event.preventDefault(); cache.apply(); list.onPaginationModelChange({ ...list.paginationModel, page: 0 }); }}>
         <Box sx={filterRowSx()}>
           <TextField label="文件名" placeholder="输入文件名查找" value={form.name} onChange={event => setForm({ ...form, name: event.target.value })} size="small" sx={fieldSx(180)} slotProps={{ htmlInput: { maxLength: 255 } }} />
           <TextField label="附件类型" select value={form.type} onChange={event => setForm({ ...form, type: event.target.value as Filters['type'] })} size="small" sx={fieldSx(150)} slotProps={{ select: { displayEmpty: true }, inputLabel: { shrink: true } }}>
             <MenuItem value="">全部</MenuItem><MenuItem value="project">项目附件</MenuItem><MenuItem value="task">任务附件</MenuItem>
           </TextField>
-          <Autocomplete<Project> options={projectOptions} value={selectedProject} loading={projectsLoading} filterOptions={options => options}
+          <Autocomplete<Project> options={selectedProject && !projectOptions.some(({ id }) => id === selectedProject.id) ? [selectedProject, ...projectOptions] : projectOptions} value={selectedProject} loading={projectsLoading} filterOptions={options => options}
             getOptionLabel={option => option.name} getOptionKey={option => option.id} isOptionEqualToValue={(a, b) => a.id === b.id}
             onInputChange={(_event, value, reason) => { if (reason === 'input' || reason === 'clear') setProjectSearch(value); }}
-            onChange={(_event, value) => { setSelectedProject(value); setForm({ ...form, projectId: value?.id ?? '' }); }}
+            onChange={(_event, value) => { setForm({ ...form, projectId: value?.id ?? '' }); }}
             renderInput={params => <TextField {...params} label="所属项目" placeholder="输入名称查找项目" size="small" error={!!projectsError} helperText={projectsError || undefined} />}
             noOptionsText="没有匹配的项目" loadingText="正在读取…" sx={fieldSx(180)} />
           <TextField label="删除状态" select value={form.deleted} onChange={event => setForm({ ...form, deleted: event.target.value as Filters['deleted'] })} size="small" sx={fieldSx(150)}>
@@ -155,7 +204,7 @@ export default function AttachmentListView() {
         </Box>
         <Box sx={{ ...filterRowSx(true), mt: 2 }}>
           <Button type="submit" variant="contained" startIcon={<SearchIcon />}>查询</Button>
-          <Button variant="outlined" startIcon={<RestartAltIcon />} onClick={() => { setForm(EMPTY); setSelectedProject(null); setProjectSearch(''); list.setFilters(EMPTY); }}>重置</Button>
+          <Button variant="outlined" startIcon={<RestartAltIcon />} onClick={() => { cache.reset(); setProjectSearch(''); list.onPaginationModelChange({ ...list.paginationModel, page: 0 }); }}>重置</Button>
         </Box>
       </Box>
       {list.error && <Alert severity="error" action={<Button color="inherit" onClick={list.reload}>重试</Button>}>{describeApiError(list.error)}</Alert>}

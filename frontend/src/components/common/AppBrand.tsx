@@ -37,13 +37,13 @@ export default function AppBrand() {
           textAlign: 'center',
         }}
       >
-        <AppLogo height={36} />
+        <AppLogo height={30} />
         <Typography
           component="h1" variant="h4"
           sx={{
             color: (theme.vars ?? theme).palette.primary.main,
             fontWeight: 500,
-            fontSize: 36,
+            fontSize: 32,
             ml: 0.75,
             whiteSpace: 'nowrap',
             lineHeight: 1,

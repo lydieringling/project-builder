@@ -45,6 +45,8 @@ import {
   uploadTaskAttachment,
 } from '@/api/attachments';
 import { toApiError, type ApiError } from '@/api/client';
+import { getProject } from '@/api/projects';
+import { getTask } from '@/api/tasks';
 import { getUser } from '@/api/users';
 import type { User } from '@/types/user';
 import UserAvatar from '@/components/common/UserAvatar';
@@ -62,8 +64,7 @@ const PAGE_SIZE = 10;
 
 export interface AttachmentPanelProps {
   target: { kind: 'project' | 'task'; id: string };
-  /** 上传与逻辑删除权限（服务端 `CanWriteAttachment`） */
-  canWrite: boolean;
+  permissionVersion?: string;
   /** 容器持有者（项目/任务 owner）；系统管理员由面板内部识别 */
   canPurgeAll?: boolean;
   /** 任务抽屉里用更紧凑的小标题 */
@@ -86,9 +87,15 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
 }
 
-export default function AttachmentPanel({
+export default function AttachmentPanel(props: AttachmentPanelProps) {
+  const account = useAuthStore((state) => state.user?.id);
+  return <AttachmentPanelState key={`${account ?? ''}:${props.target.kind}:${props.target.id}`} {...props} />;
+}
+
+function AttachmentPanelState({
   target,
-  canWrite,
+  permissionVersion,
+
   canPurgeAll = false,
   dense = false,
 }: AttachmentPanelProps) {
@@ -115,6 +122,29 @@ export default function AttachmentPanel({
   const reload = React.useCallback(() => {
     setRefreshToken((token) => token + 1);
   }, []);
+
+  const fileInput = React.useRef<HTMLInputElement>(null);
+  const submitting = React.useRef(false);
+  const [uploadAccess, setUploadAccess] = React.useState<{ key: string; allowed: boolean }>();
+  const accessKey = `${permissionVersion ?? ''}:${refreshToken}`;
+  const canWrite = uploadAccess?.key === accessKey && uploadAccess.allowed;
+
+  React.useEffect(() => {
+    if (!user?.id) return;
+    const controller = new AbortController();
+    const readTarget = target.kind === 'project' ? getProject : getTask;
+    void readTarget(target.id, controller.signal).then((entity) => {
+      if (!controller.signal.aborted) setUploadAccess({ key: accessKey, allowed: entity.can_upload_attachment === true });
+    }).catch(() => {
+      if (!controller.signal.aborted) setUploadAccess({ key: accessKey, allowed: false });
+    });
+    return () => controller.abort();
+  }, [target.kind, target.id, user?.id, accessKey]);
+
+  React.useEffect(() => {
+    window.addEventListener('focus', reload);
+    return () => window.removeEventListener('focus', reload);
+  }, [reload]);
 
   /** 上传/删除后回到第 1 页：新附件总在最前面，删除后也不容易停在空页 */
   const refreshFromFirstPage = React.useCallback(() => {
@@ -186,6 +216,8 @@ export default function AttachmentPanel({
 
   const handleUpload = React.useCallback(
     async (file: File) => {
+      if (!canWrite || submitting.current) return;
+      submitting.current = true;
       setUploading(true);
       setUploadError(null);
       try {
@@ -201,11 +233,16 @@ export default function AttachmentPanel({
         // 401 仍走统一跳转；403/413/415/409/422 的细节留在面板内展示
         handle(apiError, { silent: true });
         setUploadError(apiError);
+        if (apiError.status === 403 || apiError.isNotFound || apiError.isUnauthorized) {
+          setUploadAccess(undefined);
+          reload();
+        }
       } finally {
+        submitting.current = false;
         setUploading(false);
       }
     },
-    [handle, refreshFromFirstPage, show, target.id, target.kind],
+    [canWrite, handle, refreshFromFirstPage, reload, show, target.id, target.kind],
   );
 
   const handleDelete = React.useCallback(
@@ -341,31 +378,29 @@ export default function AttachmentPanel({
             }
             label={<Typography variant="body2">含已删除</Typography>}
           />
-          <Tooltip title={canWrite ? '上传一个附件' : '当前状态下不可上传（容器已归档，或你没有写权限）'}>
+          <Tooltip title={canWrite ? '上传一个附件' : uploadAccess?.key !== accessKey ? '正在确认上传权限' : '当前目标的上传权限不可用'}>
             <span>
               <Button
-                component="label"
                 variant="outlined"
                 startIcon={uploading ? <CircularProgress size={16} /> : <UploadFileIcon />}
                 disabled={!canWrite || uploading}
+                onClick={() => fileInput.current?.click()}
               >
                 {uploading ? '上传中…' : '上传附件'}
-                <input
-                  type="file"
-                  hidden
-                  disabled={!canWrite || uploading}
-                  onChange={(event) => {
-                    const file = event.target.files?.[0];
-                    // 清空 value，保证同一个文件失败后还能再次选择
-                    event.target.value = '';
-                    if (file) {
-                      void handleUpload(file);
-                    }
-                  }}
-                />
               </Button>
             </span>
           </Tooltip>
+          <input
+            ref={fileInput}
+            type="file"
+            hidden
+            disabled={!canWrite || uploading}
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = '';
+              if (file && canWrite) void handleUpload(file);
+            }}
+          />
           <Tooltip title="刷新附件">
             <span>
               <IconButton

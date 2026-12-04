@@ -36,12 +36,14 @@ import DateLocalizationProvider from '@/components/common/DateLocalizationProvid
 import { toApiError, type ApiError } from '@/api/client';
 import { applyApiFieldErrors, describeApiError } from '@/hooks/useApiError';
 import type { GroupOption } from '@/hooks/useGroupOptions';
-import type { Project, ProjectVisibility, ProjectStatus } from '@/types/project';
+import type { Project, ProjectKind, ProjectVisibility, ProjectStatus } from '@/types/project';
+import { PROJECT_KIND_OPTIONS, PROJECT_STATUS_OPTIONS } from './projectMeta';
 import { dayjsToNaturalDate, naturalDateToDayjs } from '@/utils/datetime';
 
 /** 表单值：字段集合与《F02》§6.3 的 `CreateProjectBody` / `UpdateProjectBody` 对齐（去掉版本字段） */
 export interface ProjectFormValues {
   status: ProjectStatus;
+  kind: ProjectKind;
   progress: number;
   name: string;
   group_id: string;
@@ -55,14 +57,24 @@ export interface ProjectFormValues {
 /** 只做结构校验：必填与类型；长度、日期区间、共享级别的业务含义由后端判定（F02 §9） */
 const projectSchema = z.object({
   status: z.enum(['not_started', 'in_progress', 'paused', 'completed', 'archived', 'cancelled']),
+  kind: z.enum(['scheduled', 'open_ended']),
   progress: z.number().int().min(0).max(100),
   name: z.string().min(1, '请输入项目名称'),
   group_id: z.string().min(1, '请选择归属工作组'),
   start_date: z.string().min(1, '请选择开始日期'),
-  end_date: z.string().min(1, '请选择结束日期'),
+  end_date: z.string(),
   description: z.string(),
   visibility: z.enum(['private', 'group_readonly', 'group_editable']),
   color: z.string(),
+}).superRefine((value, context) => {
+  if (value.kind !== 'scheduled') return;
+  if (!value.end_date || value.start_date > value.end_date) {
+    context.addIssue({
+      code: 'custom',
+      path: ['end_date'],
+      message: !value.end_date ? '请选择结束日期' : '结束日期不能早于开始日期',
+    });
+  }
 });
 
 const VISIBILITY_OPTIONS: { value: ProjectVisibility; label: string; hint: string }[] = [
@@ -90,6 +102,7 @@ export function projectToFormValues(project: Project | null | undefined): Projec
   return {
     name: project?.name ?? '',
     status: project?.status ?? 'not_started',
+    kind: project?.kind ?? 'scheduled',
     progress: project?.progress ?? 0,
     group_id: project?.group_id ?? '',
     start_date: project?.start_date ?? '',
@@ -140,6 +153,9 @@ export default function ProjectFormDialog({
   // 用 watch 读取当前值做预览与提示；不要碰 react-hook-form 的内部字段（_formValues 不是公开 API）
   const colorValue = watch('color');
   const visibilityValue = watch('visibility');
+  const kind = watch('kind');
+  const openEnded = kind === 'open_ended';
+  const rollsUp = Boolean(project?.has_tasks);
 
   const resolvedError = serverError ? toApiError(serverError) : null;
   // 有字段级明细时不再重复整段 Alert；没有明细时才提示整体原因
@@ -207,7 +223,25 @@ export default function ProjectFormDialog({
               />
             )}
 
-            <Stack direction="row" spacing={2}>
+            <Controller
+              control={control}
+              name="kind"
+              render={({ field }) => (
+                <TextField
+                  {...field}
+                  select
+                  label="项目类型"
+                  disabled={mode === 'edit'}
+                  fullWidth
+                  error={Boolean(errors.kind)}
+                  helperText={errors.kind?.message}
+                >
+                  {PROJECT_KIND_OPTIONS.map(({ value, label }) => <MenuItem key={value} value={value}>{label}</MenuItem>)}
+                </TextField>
+              )}
+            />
+
+            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
               <Controller
                 control={control}
                 name="start_date"
@@ -227,7 +261,7 @@ export default function ProjectFormDialog({
                   />
                 )}
               />
-              <Controller
+              {!openEnded && <Controller
                 control={control}
                 name="end_date"
                 render={({ field }) => (
@@ -245,22 +279,24 @@ export default function ProjectFormDialog({
                     }}
                   />
                 )}
-              />
+              />}
             </Stack>
 
-            {mode === 'edit' ? <>
-              <Alert severity="info">{project?.has_tasks ? '状态和进度由一级任务等权汇总，所有下级层级逐层参与；归档通过独立操作执行。' : '当前无任务，可手工维护状态和进度。添加首个任务后自动汇总；移走或删除最后一个任务后承接最后汇总值。'}</Alert>
-              <Stack direction="row" spacing={2}>
+            {mode === 'edit' && <>
+              {rollsUp && <Alert severity="info">{openEnded ? '状态随任务汇总更新。' : '状态与进度随任务汇总更新。'}</Alert>}
+              <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
                 <Controller control={control} name="status" render={({ field }) => (
-                  <TextField {...field} select label="状态" fullWidth disabled={project?.has_tasks || Boolean(project?.archived_at)} error={Boolean(errors.status)} helperText={errors.status?.message}>
-                    {[['not_started','未开始'],['in_progress','进行中'],['paused','已暂停'],['completed','已完成'],['cancelled','已取消']].map(([value,label]) => <MenuItem key={value} value={value}>{label}</MenuItem>)}
+                  <TextField {...field} select label="状态" fullWidth disabled={rollsUp} error={Boolean(errors.status)} helperText={errors.status?.message}>
+                    {PROJECT_STATUS_OPTIONS.filter(({ value }) => value !== 'archived').map(({ value, label }) =>
+                      <MenuItem key={value} value={value}>{label}</MenuItem>)}
                   </TextField>
                 )} />
-                <Controller control={control} name="progress" render={({ field }) => (
-                  <TextField label="进度 (%)" type="number" fullWidth value={field.value} onChange={(event) => field.onChange(Number(event.target.value))} disabled={project?.has_tasks || Boolean(project?.archived_at)} error={Boolean(errors.progress)} helperText={errors.progress?.message} slotProps={{ htmlInput: { min: 0, max: 100, step: 1 } }} />
-                )} />
+                {!openEnded && <Controller control={control} name="progress" render={({ field }) => (
+                  <TextField label="进度 (%)" type="number" fullWidth value={field.value} onChange={(event) => field.onChange(Number(event.target.value))}
+                    disabled={rollsUp} error={Boolean(errors.progress)} helperText={errors.progress?.message} slotProps={{ htmlInput: { min: 0, max: 100, step: 1 } }} />
+                )} />}
               </Stack>
-            </> : null}
+            </>}
 
             <Controller
               control={control}

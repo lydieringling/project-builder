@@ -5,6 +5,11 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/myonku/project-builder/internal/app/apperr"
+
 	"github.com/myonku/project-builder/internal/domain"
 	"github.com/myonku/project-builder/internal/platform/clock"
 	"github.com/myonku/project-builder/internal/platform/idgen"
@@ -23,10 +28,11 @@ type Store interface {
 //
 // 它是**只读**的：没有写路径、没有版本校验、没有幂等键，因此也不持有 idgen 之外的写依赖。
 type Service struct {
-	repo      Store
-	clk       clock.Clock
-	logger    *slog.Logger
-	timezones TimezoneProvider
+	repo             Store
+	clk              clock.Clock
+	logger           *slog.Logger
+	timezones        TimezoneProvider
+	businessLocation *time.Location
 }
 
 // Options 是 Service 的构造参数。
@@ -37,7 +43,8 @@ type Options struct {
 
 	// Timezones 提供按用户时区计算"今天"的能力（派生 is_overdue 与逾期筛选）。
 	// 由装配点注入 app/users；未注入时回退到 UTC 日历日。
-	Timezones TimezoneProvider
+	Timezones        TimezoneProvider
+	BusinessLocation *time.Location
 }
 
 // TimezoneProvider 按用户 ID 返回其 IANA 时区。
@@ -58,18 +65,19 @@ func NewService(opts Options) *Service {
 	if clk == nil {
 		clk = clock.NewSystem()
 	}
-	return &Service{repo: opts.Store, clk: clk, logger: logger, timezones: opts.Timezones}
+	return &Service{repo: opts.Store, clk: clk, logger: logger, timezones: opts.Timezones, businessLocation: opts.BusinessLocation}
 }
 
 // Summary 是计划视图的汇总统计。
 //
 // 全部由**返回给客户端的同一个切片**算出，因此不存在"统计与列表不一致"的空间。
 type Summary struct {
-	ProjectCount        int `json:"project_count"`
-	TaskCount           int `json:"task_count"`
-	InProgressTaskCount int `json:"in_progress_task_count"`
-	OverdueTaskCount    int `json:"overdue_task_count"`
-	OverallProgress     int `json:"overall_progress"`
+	ProjectCount         int `json:"project_count"`
+	TaskCount            int `json:"task_count"`
+	InProgressTaskCount  int `json:"in_progress_task_count"`
+	OverdueTaskCount     int `json:"overdue_task_count"`
+	OverallProgress      int `json:"overall_progress"`
+	ProgressProjectCount int `json:"progress_project_count"`
 }
 
 // ProjectView 是项目在计划视图中的对外投影。
@@ -85,6 +93,9 @@ type ProjectView struct {
 	Progress         int
 	OverdueTaskCount int
 	TaskCount        int
+	IsOverdue        bool
+	OpenTaskCount    int
+	MilestoneCount   int
 }
 
 // TaskView 是任务在计划视图中的对外投影。
@@ -106,110 +117,104 @@ type TaskView struct {
 func (s *Service) Personal(
 	ctx context.Context, actorID string, filter Filter,
 ) (View, error) {
-	today := s.today(ctx, actorID)
-	resolved := filter.withToday(today)
-
-	projects, err := s.repo.Projects(ctx, Scope{ActorID: actorID}, resolved)
-	if err != nil {
-		return View{}, err
-	}
-	tasks, err := s.repo.Tasks(ctx, Scope{ActorID: actorID}, resolved)
-	if err != nil {
-		return View{}, err
-	}
-
-	return s.assemble(actorID, today, projects, tasks), nil
+	return s.plan(ctx, Scope{ActorID: actorID}, filter)
 }
 
-// Group 返回组内共享计划视图（接口契约 4.7 GET /plan-views/groups/{group_id}）。
-//
-// 非本组活跃成员返回 404 group_not_found，而不是 403：与工作组模块一致，
-// 不让任意登录用户用状态码差异探测组是否存在。
-func (s *Service) Group(
-	ctx context.Context, actorID, groupID string, filter Filter,
-) (View, error) {
-	member, err := s.repo.IsActiveGroupMember(ctx, groupID, actorID)
-	if err != nil {
-		return View{}, err
-	}
-	if !member {
-		return View{}, groupNotFound()
-	}
-
-	today := s.today(ctx, actorID)
-	scope := Scope{ActorID: actorID, GroupID: &groupID}
-	resolved := filter.withToday(today)
-
-	projects, err := s.repo.Projects(ctx, scope, resolved)
-	if err != nil {
-		return View{}, err
-	}
-	tasks, err := s.repo.Tasks(ctx, scope, resolved)
-	if err != nil {
-		return View{}, err
-	}
-
-	view := s.assemble(actorID, today, projects, tasks)
-	view.GroupID = groupID
-	return view, nil
+// Group returns shared projects and tasks in the selected work group.
+func (s *Service) Group(ctx context.Context, actorID, groupID string, filter Filter) (View, error) {
+	return s.plan(ctx, Scope{ActorID: actorID, GroupID: &groupID}, filter)
 }
 
-// Gantt 返回项目甘特图（接口契约 4.7 GET /plan-views/projects/{project_id}/gantt）。
+func (s *Service) plan(ctx context.Context, scope Scope, filter Filter) (View, error) {
+	today := s.today(ctx, scope.ActorID)
+	businessDay := domain.ProjectDay(s.clk.Now(), s.businessLocation)
+	resolved := filter.withToday(today)
+	return readSnapshot(ctx, s.repo, func(repo Store) (View, error) {
+		if scope.GroupID != nil {
+			member, err := repo.IsActiveGroupMember(ctx, *scope.GroupID, scope.ActorID)
+			if err != nil {
+				return View{}, err
+			}
+			if !member {
+				return View{}, groupNotFound()
+			}
+		}
+		projects, err := repo.Projects(ctx, scope, resolved)
+		if err != nil {
+			return View{}, err
+		}
+		tasks, err := repo.Tasks(ctx, scope, resolved)
+		if err != nil {
+			return View{}, err
+		}
+		view := s.assemble(scope.ActorID, today, businessDay, projects, tasks)
+		if scope.GroupID != nil {
+			view.GroupID = *scope.GroupID
+		}
+		return view, nil
+	})
+}
+
+func readSnapshot[T any](ctx context.Context, store Store, read func(Store) (T, error)) (T, error) {
+	repo, isRepository := store.(*Repository)
+	if !isRepository {
+		return read(store)
+	}
+	pool, hasPool := repo.pool.(*pgxpool.Pool)
+	if !hasPool {
+		return read(store)
+	}
+	var result T
+	err := apperr.InReadSnapshot(ctx, pool, func(tx pgx.Tx) error {
+		var err error
+		result, err = read(NewSnapshotRepository(tx))
+		return err
+	})
+	return result, err
+}
+
+// Gantt returns the project and authorized task tree from one snapshot.
 func (s *Service) Gantt(ctx context.Context, actorID, projectID string) (Gantt, error) {
 	today := s.today(ctx, actorID)
-
-	record, err := s.repo.FindProject(ctx, projectID, actorID)
-	if err != nil {
-		return Gantt{}, err
-	}
-
-	project := record.ToDomain()
-	permission := domain.ProjectPermission(
-		project,
-		actorOf(record, actorID),
-		record.projectMember(actorID),
-		record.group(),
-		record.groupMembership(actorID),
-	)
-	if permission == domain.PermNone {
-		// 不可见与不存在使用同一个错误码，避免泄漏项目存在性。
-		return Gantt{}, projectNotFound()
-	}
-
-	tasks, err := s.repo.ProjectTasks(ctx, projectID, TaskFilter{Today: today})
-	if err != nil {
-		return Gantt{}, err
-	}
-
-	visible := make([]TaskView, 0, len(tasks))
-	for _, task := range tasks {
-		taskPermission := domain.TaskPermission(task.ToDomain(), project, permission)
-		if taskPermission == domain.PermNone {
-			// 非项目成员的组内访客只能看到已共享任务；
-			// 这一步与 tasks 模块列表的可见性完全同源，因为判据是同一个领域函数。
-			continue
+	businessDay := domain.ProjectDay(s.clk.Now(), s.businessLocation)
+	return readSnapshot(ctx, s.repo, func(repo Store) (Gantt, error) {
+		record, err := repo.FindProject(ctx, projectID, actorID)
+		if err != nil {
+			return Gantt{}, err
 		}
-		visible = append(visible, TaskView{
-			Record:    task,
-			IsOverdue: domain.IsOverdue(task.EndDate, task.Status, today),
-			CanEdit:   taskPermission.AtLeast(domain.PermWrite),
-		})
-	}
+		project := record.ToDomain()
+		actor := actorOf(record, actorID)
+		member := record.projectMember(actorID)
+		permission := domain.ProjectPermission(project, actor, member, record.group(), record.groupMembership(actorID))
+		if permission == domain.PermNone {
+			return Gantt{}, projectNotFound()
+		}
 
-	return Gantt{
-		Project: ProjectView{
-			Record:    record,
-			MyRole:    record.ActorRole,
-			Progress:  record.Progress,
-			TaskCount: len(visible),
-			// 逾期数同样基于可见任务。
-			OverdueTaskCount: overdueOf(visible, today),
-		},
-		CanManageProject: domain.CanManageProject(project, domain.User{ID: actorID}, record.projectMember(actorID)),
-		CanEditTasks:     domain.CanEditProjectTasks(project, permission),
-		Tasks:            visible,
-		Summary:          summarize([]ProjectRecord{record}, visible),
-	}, nil
+		tasks, err := repo.ProjectTasks(ctx, projectID, TaskFilter{Today: today})
+		if err != nil {
+			return Gantt{}, err
+		}
+		visible := make([]TaskView, 0, len(tasks))
+		for _, task := range tasks {
+			taskPermission := domain.TaskPermission(task.ToDomain(), project, permission, member != nil)
+			if taskPermission != domain.PermNone {
+				visible = append(visible, TaskView{
+					Record: task, IsOverdue: domain.IsOverdue(task.EndDate, task.Status, today),
+					CanEdit: taskPermission.AtLeast(domain.PermWrite),
+				})
+			}
+		}
+
+		view := ProjectView{Record: record, MyRole: record.ActorRole, IsOverdue: project.IsOverdue(businessDay)}
+		view.summarizeTasks(visible)
+		return Gantt{
+			Project:          view,
+			CanManageProject: domain.CanManageProject(project, actor, member),
+			CanEditTasks:     domain.CanEditProjectTasks(project, permission),
+			Tasks:            visible,
+			Summary:          summarize([]ProjectRecord{record}, visible),
+		}, nil
+	})
 }
 
 // View 是个人/组内计划视图的返回结构。
@@ -259,7 +264,7 @@ func (f Filter) withToday(today time.Time) Filter {
 // 这样"谁能看到什么"在整个系统里只有一份定义（domain 的权限函数），
 // 而不是"projects 一套 SQL、tasks 一套 SQL、planviews 再来一套"。
 func (s *Service) assemble(
-	actorID string, today time.Time, projects []ProjectRecord, tasks []TaskRecord,
+	actorID string, today, businessDay time.Time, projects []ProjectRecord, tasks []TaskRecord,
 ) View {
 	projectByID := make(map[string]ProjectRecord, len(projects))
 	views := make([]ProjectView, 0, len(projects))
@@ -285,7 +290,7 @@ func (s *Service) assemble(
 		}
 		projectByID[record.ID] = record
 		permissions[record.ID] = permission
-		views = append(views, ProjectView{Record: record, MyRole: record.ActorRole})
+		views = append(views, ProjectView{Record: record, MyRole: record.ActorRole, IsOverdue: project.IsOverdue(businessDay)})
 	}
 
 	// 按项目分组可见任务，用于派生进度与逾期数。
@@ -303,7 +308,7 @@ func (s *Service) assemble(
 			continue
 		}
 		project := record.ToDomain()
-		taskPermission := domain.TaskPermission(task.ToDomain(), project, permissions[task.ProjectID])
+		taskPermission := domain.TaskPermission(task.ToDomain(), project, permissions[task.ProjectID], record.ActorRole != "")
 		if taskPermission == domain.PermNone {
 			continue
 		}
@@ -318,10 +323,7 @@ func (s *Service) assemble(
 
 	// 回填派生字段：进度与逾期数基于**该视图内可见的任务**。
 	for index := range views {
-		projectTasks := tasksByProject[views[index].Record.ID]
-		views[index].TaskCount = len(projectTasks)
-		views[index].Progress = views[index].Record.Progress
-		views[index].OverdueTaskCount = overdueOf(projectTasks, today)
+		views[index].summarizeTasks(tasksByProject[views[index].Record.ID])
 	}
 
 	return View{
@@ -331,15 +333,23 @@ func (s *Service) assemble(
 	}
 }
 
-// overdueOf 统计一组任务中的逾期数（复用 domain 的同一套派生规则）。
-func overdueOf(tasks []TaskView, today time.Time) int {
-	endDates := make([]time.Time, 0, len(tasks))
-	statuses := make([]string, 0, len(tasks))
+func (v *ProjectView) summarizeTasks(tasks []TaskView) {
+	v.TaskCount = len(tasks)
+	v.Progress = v.Record.Progress
 	for _, task := range tasks {
-		endDates = append(endDates, task.Record.EndDate)
-		statuses = append(statuses, task.Record.Status)
+		if task.IsOverdue {
+			v.OverdueTaskCount++
+		}
+		if task.Record.HasChildren || task.Record.Status == domain.TaskStatusCancelled {
+			continue
+		}
+		if task.Record.Status != domain.TaskStatusCompleted {
+			v.OpenTaskCount++
+		}
+		if task.Record.IsMilestone {
+			v.MilestoneCount++
+		}
 	}
-	return domain.CountOverdueTasks(endDates, statuses, today)
 }
 
 // summarize 计算汇总统计。
@@ -354,6 +364,9 @@ func summarize(projects []ProjectRecord, tasks []TaskView) Summary {
 	values := make([]int, 0, len(projects))
 	statuses := make([]string, 0, len(projects))
 	for _, project := range projects {
+		if project.Kind == domain.ProjectKindOpenEnded || project.Status == domain.ProjectStatusCancelled {
+			continue
+		}
 		values = append(values, project.Progress)
 		statuses = append(statuses, project.Status)
 	}
@@ -369,11 +382,12 @@ func summarize(projects []ProjectRecord, tasks []TaskView) Summary {
 		}
 	}
 	return Summary{
-		ProjectCount:        len(projects),
-		TaskCount:           len(tasks),
-		InProgressTaskCount: inProgress,
-		OverdueTaskCount:    overdue,
-		OverallProgress:     domain.ComputeProjectProgress(values, statuses),
+		ProjectCount:         len(projects),
+		TaskCount:            len(tasks),
+		InProgressTaskCount:  inProgress,
+		OverdueTaskCount:     overdue,
+		OverallProgress:      domain.ComputeProjectProgress(values, statuses),
+		ProgressProjectCount: len(values),
 	}
 }
 
@@ -406,6 +420,9 @@ func (s *Service) today(ctx context.Context, actorID string) time.Time {
 // 全部按"查询参数"处理，因此取值非法一律 400 invalid_request：
 // 与 projects/tasks 的列表筛选保持一致（契约 2.5 把"未知筛选/排序字段"定为 400）。
 func ValidateFilter(filter Filter) error {
+	if filter.Project.Kind != nil && !domain.IsProjectKind(*filter.Project.Kind) {
+		return domain.ErrInvalidRequest.WithField("project_kind", "项目类型取值非法")
+	}
 	fields := map[string]string{}
 
 	checkUUID := func(value *string, name string) {

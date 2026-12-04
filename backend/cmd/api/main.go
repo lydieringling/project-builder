@@ -8,6 +8,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -39,14 +40,16 @@ import (
 )
 
 func main() {
-	if err := run(); err != nil {
+	previewProjects := flag.Bool("preview-project-lifecycle", false, "仅预览自动开始和自动归档候选")
+	flag.Parse()
+	if err := run(*previewProjects); err != nil {
 		// 启动失败必须快速失败并给出脱敏后的原因（全局基线约定 7.4）。
 		fmt.Fprintf(os.Stderr, "服务启动失败: %v\n", err)
 		os.Exit(1)
 	}
 }
 
-func run() error {
+func run(previewProjects bool) error {
 	logger := newLogger()
 	slog.SetDefault(logger)
 
@@ -70,6 +73,20 @@ func run() error {
 		return err
 	}
 	defer postgres.Close()
+
+	businessLocation, err := time.LoadLocation(cfg.Projects.BusinessTimezone)
+	if err != nil {
+		return err
+	}
+	projectRepo := projects.NewRepository(postgres.Pool)
+	projectLifecycle := projects.NewLifecycle(projectRepo, clk, logger, projects.LifecycleOptions{
+		AutoStart: cfg.Projects.AutoStartEnabled, AutoArchive: cfg.Projects.AutoArchiveEnabled,
+		Location: businessLocation, Interval: time.Duration(cfg.Projects.IntervalSeconds) * time.Second,
+		BatchSize: cfg.Projects.BatchSize,
+	})
+	if previewProjects {
+		return projectLifecycle.Preview(ctx)
+	}
 
 	redisClient, err := platform.NewRedis(ctx, cfg.Redis, logger)
 	if err != nil {
@@ -237,11 +254,14 @@ func run() error {
 	})
 
 	projectsService := projects.NewService(projects.Options{
-		Store:     projects.NewRepository(postgres.Pool),
-		Timezones: usersService,
-		IDs:       ids,
-		Clock:     clk,
-		Logger:    logger,
+		Store:                    projectRepo,
+		BusinessLocation:         businessLocation,
+		AutoArchiveEnabled:       cfg.Projects.AutoArchiveEnabled,
+		DisableOpenEndedCreation: !cfg.Projects.OpenEndedCreationEnabled,
+		Timezones:                usersService,
+		IDs:                      ids,
+		Clock:                    clk,
+		Logger:                   logger,
 		// 审计写入方：项目域的关键写操作在同事务里记一条（《A09》）。
 		Audit: auditService,
 	})
@@ -274,10 +294,11 @@ func run() error {
 	// 计划视图是只读聚合模块：它不依赖 projects/tasks 模块，而是直接读同一批表，
 	// 并调用 domain 的同一个权限函数做逐对象判定（见 planviews 包注释）。
 	planViewsService := planviews.NewService(planviews.Options{
-		Store:     planviews.NewRepository(postgres.Pool),
-		Timezones: usersService,
-		Clock:     clk,
-		Logger:    logger,
+		Store:            planviews.NewRepository(postgres.Pool),
+		Timezones:        usersService,
+		Clock:            clk,
+		Logger:           logger,
+		BusinessLocation: businessLocation,
 	})
 
 	engine := httpapi.Router(httpapi.Dependencies{
@@ -356,6 +377,9 @@ func run() error {
 	} else {
 		logger.Info("提醒派发器未启用（scheduler.enabled = false）；提醒仍会由接口按需生成")
 	}
+	if cfg.Projects.AutoStartEnabled || cfg.Projects.AutoArchiveEnabled {
+		go projectLifecycle.Run(ctx)
+	}
 
 	select {
 	case err := <-serveErr:
@@ -392,10 +416,12 @@ func (a projectsAccessor) Access(
 		return tasks.ProjectView{}, domain.PermNone, err
 	}
 	return tasks.ProjectView{
-		ID:         record.ID,
-		Status:     record.Status,
-		Visibility: record.Visibility,
-		ArchivedAt: record.ArchivedAt,
+		Kind:          record.Kind,
+		ProjectMember: record.Membership != nil,
+		ID:            record.ID,
+		Status:        record.Status,
+		Visibility:    record.Visibility,
+		ArchivedAt:    record.ArchivedAt,
 	}, permission, nil
 }
 

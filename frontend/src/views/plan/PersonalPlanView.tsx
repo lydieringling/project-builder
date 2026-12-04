@@ -24,7 +24,6 @@ import PlanFilters, { usePlanFilters } from '@/components/plan/PlanFilters';
 import PlanSummaryTiles from '@/components/plan/PlanSummaryTiles';
 import PlanTable from '@/components/plan/PlanTable';
 import PlanTableSection from '@/components/plan/PlanTableSection';
-import { buildPlanRows } from '@/components/plan/planRows';
 import TaskDetailDrawer from '@/components/task/TaskDetailDrawer';
 import { describeApiError } from '@/hooks/useApiError';
 import { usePlanView } from '@/hooks/usePlanView';
@@ -36,14 +35,17 @@ export default function PersonalPlanView() {
   const currentUserId = useAuthStore((state) => state.user?.id ?? null);
   const userTimeZone = useAuthStore((state) => state.user?.timezone);
 
-  const { form, query, updateFilters, resetFilters, dateResetKey } = usePlanFilters(currentUserId);
+  const { form, query, updateFilters, resetFilters, clearProject, dateResetKey } = usePlanFilters(currentUserId, 'personal');
 
-  const { payload, loading, error, projectOptions, reload } = usePlanView({
+  const { payload, loading, error, projectOptions, projectOptionsReady, reload } = usePlanView({
     groupId: null,
     query,
+    loadProjectOptions: true,
   });
 
-  const rows = React.useMemo(() => buildPlanRows(payload), [payload]);
+  React.useEffect(() => {
+    if (query.project_id && projectOptionsReady && !projectOptions.some(({ id }) => id === query.project_id)) clearProject();
+  }, [query.project_id, projectOptionsReady, projectOptions, clearProject]);
 
   const taskId = searchParams.get('taskId');
   const openTask = React.useCallback(
@@ -75,7 +77,7 @@ export default function PersonalPlanView() {
       ]}
       actions={
         <>
-          <Button variant="contained" startIcon={<RestartAltIcon />} onClick={resetFilters}>
+          <Button variant="contained" startIcon={<RestartAltIcon />} onClick={() => resetFilters()}>
             重置
           </Button>
           <Button variant="outlined" startIcon={<RefreshIcon />} onClick={reload} disabled={loading}>
@@ -85,6 +87,13 @@ export default function PersonalPlanView() {
       }
     >
       <Stack spacing={2}>
+        <PlanSummaryTiles summary={payload?.summary} />
+
+        <Stack component="nav" aria-label="计划统计" direction="row" sx={{ justifyContent: 'flex-end', flexWrap: 'wrap', gap: 1 }}>
+          <Button component={RouterLink} to="/statistics/overview?scope=self">查看数据概览</Button>
+          <Button component={RouterLink} to="/statistics/reports?scope=self">生成本周汇报</Button>
+        </Stack>
+
         <PlanFilters
           value={form}
           onChange={updateFilters}
@@ -105,21 +114,18 @@ export default function PersonalPlanView() {
           </Alert>
         ) : null}
 
-        <Button component={RouterLink} to="/statistics/overview?scope=self" sx={{ alignSelf: 'flex-end' }}>查看数据概览</Button>
-        <Button component={RouterLink} to="/statistics/reports?scope=self" sx={{ alignSelf: 'flex-end' }}>生成本周汇报</Button>
-        <PlanSummaryTiles summary={payload?.summary} />
-
         <Divider />
 
         <PlanTableSection>
           <PlanTable
-            rows={rows}
+            key={currentUserId}
+            payload={payload}
             loading={loading}
             timeZone={userTimeZone}
             activeTaskId={taskId}
             onOpenTask={openTask}
             onOpenProject={(projectId) => navigate(`/projects/${projectId}`)}
-            emptyHint={query.overdue
+            emptyHint={error ? '个人计划暂不可用。' : query.overdue
               ? '当前筛选下没有逾期任务。'
               : '你还没有参与任何项目（个人计划只包含你是项目成员的项目）。'}
           />

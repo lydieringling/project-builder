@@ -20,7 +20,7 @@
 
 | 视图 | `data` 顶层字段 | 逐任务 `can_edit` | 顶层 `can_manage_project` / `can_edit_tasks` | `data.group_id` | 查询参数 | 分页 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 个人计划 | `group_id`、`projects`、`tasks`、`summary` | 有 | 无 | 恒为 `null` | 支持 11 个（见 §1） | **无** |
+| 个人计划 | `group_id`、`projects`、`tasks`、`summary` | 有 | 无 | 恒为 `null` | 支持 12 个（见 §1） | **无** |
 | 组内共享计划 | 同上（同形） | 有 | 无 | 目标工作组 UUID | 与个人计划完全相同 | **无** |
 | 项目甘特图 | `project`、`can_manage_project`、`can_edit_tasks`、`tasks`、`summary` | 有 | **有** | 没有顶层字段；项目投影内含 `group_id` | **不接受任何查询参数**（携带即 `400`） | **无** |
 
@@ -30,14 +30,14 @@
 - **都不分页**：响应里没有 `pagination`，数组是完整的（甘特图必须一次拿到全部条目）。数据量大时响应会比较大；需要分页时应先改契约（《A06》）。
 - 全部要求登录；未登录一律 `401 authentication_required`。`429 rate_limited`（限流，带 `Retry-After`）与 `500 internal_error` 适用于全部端点（《S02》§2.4、§2.8）。
 - 逻辑删除的任务**一律不出现**；归档项目默认排除，`include_archived=true` 时项目**与其任务同时**出现。
-- 项目/任务 status、progress 读取持久化有效结果，任务返回只读 has_children；overdue_task_count、is_overdue、can_edit 仍是查询投影；「今天」按**请求者时区**计算（《A02》 末段）。
+- 项目/任务 status、progress 读取持久化有效结果，任务返回只读 has_children；overdue_task_count、is_overdue、can_edit 仍是查询投影；任务逾期按请求者时区计算，项目逾期按 A04 的业务时区及结构规则计算。
 - 计划视图的项目 / 任务投影与 [README.md](README.md) "公共资源表示"里的项目 / 任务表示**不完全相同**：不含 `created_by`、`created_at`、`deleted_at`，并额外带 `my_role`、`task_count`、`can_edit`、`owner`、`updated_by` / `updated_by_name` 等（逐字段见 §1 的字段表）。
 
 ### 汇总与视图范围
 
 项目 status/progress 与 A04 同源；任务 status/progress/has_children 与 A05 同源，筛选、排序、逾期和提醒都依据最终有效值。完整树可以影响父级/项目聚合结果，但不返回隐藏子任务资料，也不扩大编辑权。
 
-项目和任务列表仍分别按查询条件、可见性过滤。task_count、in_progress_task_count、overdue_task_count 基于视图中返回的任务；overall_progress 基于返回项目结果。筛掉一个子任务不会使其父级或项目进度变化，故不能从当前 tasks 数组重新计算项目进度。归档项目下 can_edit=false；has_children=true 只限制状态/进度，不等同于整个任务不可编辑。PlanProject 不新增 has_tasks，Project 资源才返回该标志。
+项目与任务分别按查询条件和可见性裁剪，任务计数以本次返回的任务为准。`overall_progress` 按返回的有期限、未取消项目计算，分母为 `progress_project_count`。两种项目的状态均使用完整任务树有效值，无期限项目的进度与结束日为 `null`。项目、任务、汇总和权限来自同一数据库快照。归档项目下 `can_edit=false`。`has_children=true` 限制普通状态和进度编辑。`has_tasks` 由 Project 资源返回。
 
 ## 1. `GET /api/v1/plan-views/personal`
 
@@ -54,6 +54,7 @@
 | `project_owner_id` | uuid | 无 | 合法 UUID | 按**项目**持有者筛选 |
 | `task_owner_id` | uuid | 无 | 合法 UUID | 按**任务**持有者筛选 |
 | `task_member_id` | uuid | 无 | 合法 UUID | 按**任务成员**筛选（含持有者） |
+| `project_kind` | enum | 无 | `scheduled` / `open_ended` | 项目类型筛选，同时作用于任务侧 |
 | `project_status` | enum | 无 | `not_started` / `in_progress` / `paused` / `completed` / `archived` / `cancelled` | 项目状态筛选；**同时作用于任务侧**（任务的可见性受其项目约束） |
 | `task_status` | enum | 无 | `not_started` / `in_progress` / `completed` / `cancelled` | 任务状态筛选 |
 | `priority` | integer | 无 | `0`–`3`（`0` 低 / `1` 普通 / `2` 高 / `3` 紧急） | 任务优先级筛选 |
@@ -161,15 +162,21 @@
 | `group_id` | UUID | 归属工作组 |
 | `status` | string | 项目状态枚举（同"公共资源表示"的项目） |
 | `visibility` | string | `private` / `group_readonly` / `group_editable` |
-| `start_date` / `end_date` | string | 自然日 `YYYY-MM-DD` |
+| `start_date` | string | 自然日 `YYYY-MM-DD` |
+| `end_date` | string \| null | 有期限项目的结束日，无期限时为空 |
+| `kind` | string | `scheduled` 或 `open_ended` |
 | `color` | string \| null | 展示色 |
 | `archived_at` | string \| null | 归档时刻（UTC ISO 8601）；未归档为 `null` |
 | `is_archived` | boolean | 派生：是否已归档（状态为 `archived` 或 `archived_at` 非空） |
 | `is_read_only` | boolean | 派生：归档项目只读；**归档时其下任务一律 `can_edit=false`** |
-| `owner_id` | UUID \| null | 项目持有者（正常情况下非空） |
+| `owner_id` | UUID \| null | 项目持有者，与 `owner.user_id` 同源 |
+| `owner` | object \| null | 持有人的 `user_id`、`display_name`、`username` |
+| `is_overdue` | boolean | 项目逾期，独立于逾期任务数 |
+| `open_task_count` | integer | 视图内有权查看的未完成、未取消叶子任务数 |
+| `milestone_count` | integer | 视图内有权查看的未取消叶子里程碑数 |
 | `my_role` | string \| null | 当前用户在该项目中的成员角色：`owner` / `member`；**`null` 表示不是项目成员**（只可能通过组内共享看到它） |
 | `task_count` | integer | **本视图内可见**的任务数 |
-| `progress` | integer | 持久化项目有效进度，与项目详情一致；基于完整任务树，任务筛选或可见集合不重算 |
+| `progress` | integer \| null | 有期限项目的持久化进度，无期限项目为空 |
 | `overdue_task_count` | integer | 派生：本视图内可见任务中已逾期的条数 |
 | `updated_at` | string | 项目最后变更时刻（UTC ISO 8601，带亚秒精度） |
 
@@ -215,7 +222,8 @@
 | `task_count` | integer | 视图内任务数（恒等于 `tasks` 的长度） |
 | `in_progress_task_count` | integer | 状态为 `in_progress` 的任务数 |
 | `overdue_task_count` | integer | 逾期任务数（与逐任务的 `is_overdue` 同源） |
-| `overall_progress` | integer | 返回项目的有效进度等权平均，排除 status=cancelled 的项目；无有效项目为 0，最终四舍五入为整数 |
+| `overall_progress` | integer | 有期限、未取消项目的等权平均，四舍五入；分母为零时返回 0 |
+| `progress_project_count` | integer | 总进度分母。为零时界面显示「不适用」 |
 
 **错误**：
 
@@ -242,7 +250,7 @@
 | --- | --- | --- |
 | `group_id` | UUID | 工作组 id；不是合法 UUID 返回 `400 invalid_request`（`fields.group_id`），不交给数据库 |
 
-**查询参数**：与 §1 的 11 个参数**完全相同**（同一套白名单与同一套校验），差别只在作用范围：
+查询参数与个人计划使用同一套 12 个字段及校验，限定于当前工作组。
 
 | 参数 | 类型 | 默认 | 约束 | 说明 |
 | --- | --- | --- | --- | --- |
@@ -250,6 +258,7 @@
 | `project_owner_id` | uuid | 无 | 合法 UUID | 按项目持有者筛选 |
 | `task_owner_id` | uuid | 无 | 合法 UUID | 按任务持有者筛选 |
 | `task_member_id` | uuid | 无 | 合法 UUID | 按任务成员筛选（含持有者） |
+| `project_kind` | enum | 无 | `scheduled` / `open_ended` | 项目类型筛选，同时作用于任务侧 |
 | `project_status` | enum | 无 | 项目状态枚举 | 项目状态筛选（同时作用于任务侧） |
 | `task_status` | enum | 无 | 任务状态枚举 | 任务状态筛选 |
 | `priority` | integer | 无 | `0`–`3` | 任务优先级筛选 |

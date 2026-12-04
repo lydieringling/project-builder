@@ -58,6 +58,7 @@ func (r Record) IsDeleted() bool { return r.DeletedAt != nil }
 
 // CreateParams 是插入附件所需的字段。
 type CreateParams struct {
+	Authorize      func(context.Context) error
 	ID             string
 	ProjectID      *string
 	TaskID         *string
@@ -113,6 +114,27 @@ func (r *Repository) Create(ctx context.Context, params CreateParams) (Record, e
 
 	var record Record
 	err := apperr.InTx(ctx, r.pool, func(ctx context.Context, tx apperr.Querier) error {
+		if params.Authorize != nil {
+			// User status and role changes take user locks before synchronizing
+			// project reminders. Keep that order, then lock project before task.
+			var lockedID string
+			if err := tx.QueryRow(ctx, `SELECT id FROM users WHERE id = $1 FOR SHARE`, params.UploaderID).Scan(&lockedID); err != nil {
+				return apperr.TranslateWrite(err)
+			}
+			query := `SELECT id FROM projects WHERE id = $1 FOR UPDATE`
+			target := params.ProjectID
+			if params.TaskID != nil {
+				query = `SELECT id FROM projects WHERE id = (SELECT project_id FROM tasks WHERE id = $1) FOR UPDATE`
+				target = params.TaskID
+			}
+			err := tx.QueryRow(ctx, query, target).Scan(&lockedID)
+			if err != nil && !apperr.IsNoRows(err) {
+				return apperr.TranslateWrite(err)
+			}
+			if err := params.Authorize(apperr.WithTransactionReader(ctx, tx)); err != nil {
+				return err
+			}
+		}
 		created, err := scan(tx.QueryRow(ctx, query,
 			params.ID, params.ProjectID, params.TaskID, params.UploaderID,
 			params.OriginalName, params.StoredKey, params.Extension,

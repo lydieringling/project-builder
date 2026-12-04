@@ -11,6 +11,7 @@ import * as React from 'react';
 import { queryGroups } from '@/api/groups';
 import { toApiError, type ApiError } from '@/api/client';
 import type { GroupMemberRole, GroupMembershipStatus } from '@/types/group';
+import { useAuthStore } from '@/stores/auth';
 
 export interface GroupOption {
   id: string;
@@ -26,26 +27,28 @@ export interface UseGroupOptionsResult {
   nameById: Map<string, string>;
   loading: boolean;
   error: ApiError | null;
+  ready: boolean;
   reload: () => void;
 }
 
 const PAGE_SIZE = 100;
+const EMPTY_OPTIONS: GroupOption[] = [];
 
-export function useGroupOptions(enabled = true): UseGroupOptionsResult {
-  const [options, setOptions] = React.useState<GroupOption[]>([]);
-  const [loading, setLoading] = React.useState(false);
-  const [error, setError] = React.useState<ApiError | null>(null);
+export function useGroupOptions(enabled = true, readableOnly = false): UseGroupOptionsResult {
+  const account = useAuthStore((state) => state.user?.id);
+  const isAdmin = useAuthStore((state) => state.user?.system_role === 'admin');
   const [reloadToken, setReloadToken] = React.useState(0);
+  const key = JSON.stringify([account, isAdmin, readableOnly, reloadToken]);
+  const [loaded, setLoaded] = React.useState<{ key: string; options: GroupOption[]; error: ApiError | null }>();
+  const current = loaded?.key === key ? loaded : undefined;
+  const options = current?.options ?? EMPTY_OPTIONS;
 
   React.useEffect(() => {
-    if (!enabled) {
+    if (!enabled || !account) {
       return undefined;
     }
     const controller = new AbortController();
     let cancelled = false;
-
-    setLoading(true);
-    setError(null);
 
     void (async () => {
       try {
@@ -53,7 +56,9 @@ export function useGroupOptions(enabled = true): UseGroupOptionsResult {
         let pageNumber = 1;
         while (!cancelled) {
           const page = await queryGroups({ page: pageNumber, page_size: PAGE_SIZE, sort: 'name' }, controller.signal);
-          items.push(...page.data.map(group => ({ id: group.id, name: group.name,
+          const groups = readableOnly && !isAdmin
+            ? page.data.filter((group) => group.status === 'active' && group.membership_status === 'active') : page.data;
+          items.push(...groups.map(group => ({ id: group.id, name: group.name,
             membershipRole: group.membership_role, membershipStatus: group.membership_status })));
           if (!page.pagination.has_next) break;
           pageNumber++;
@@ -61,20 +66,14 @@ export function useGroupOptions(enabled = true): UseGroupOptionsResult {
         if (cancelled) {
           return;
         }
-        setOptions(
-          [...new Map(items.map(group => [group.id, group])).values()],
-        );
+        setLoaded({ key, options: [...new Map(items.map(group => [group.id, group])).values()], error: null });
       } catch (caught) {
         if (cancelled) {
           return;
         }
         const apiError = toApiError(caught);
         if (apiError.code !== 'aborted') {
-          setError(apiError);
-        }
-      } finally {
-        if (!cancelled) {
-          setLoading(false);
+          setLoaded({ key, options: EMPTY_OPTIONS, error: apiError });
         }
       }
     })();
@@ -83,7 +82,7 @@ export function useGroupOptions(enabled = true): UseGroupOptionsResult {
       cancelled = true;
       controller.abort();
     };
-  }, [enabled, reloadToken]);
+  }, [enabled, account, isAdmin, readableOnly, key]);
 
   const nameById = React.useMemo(
     () => new Map(options.map((option) => [option.id, option.name])),
@@ -92,5 +91,12 @@ export function useGroupOptions(enabled = true): UseGroupOptionsResult {
 
   const reload = React.useCallback(() => setReloadToken((token) => token + 1), []);
 
-  return { options, nameById, loading, error, reload };
+  return {
+    options,
+    nameById,
+    loading: enabled && Boolean(account) && !current,
+    error: current?.error ?? null,
+    ready: Boolean(current && !current.error),
+    reload,
+  };
 }

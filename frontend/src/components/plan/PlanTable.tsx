@@ -1,357 +1,291 @@
-/**
- * 计划视图的表格：**项目行 + 缩进的任务行**合成一张表（行模型见 `planRows.ts`）。
- *
- * 与列表页（F01 §5.9）的差异，都是《A06》决定的：
- * - **无分页**：三个计划视图端点都不分页，`projects` / `tasks` 是完整数组；
- * - **不排序**：服务端已按 `end_date` / `start_date` 固定顺序，客户端重排会打乱"项目 → 任务"的分组；
- * - 页面筛选走查询参数，表格工具栏可搜索和筛选已加载的行；
- * - 任务行点击打开 `TaskDetailDrawer`（`?taskId=`），项目行点击进项目详情。
- *
- * 两个单元格相关的坑在这里都踩不到，因为用的是共享组件：
- * 进度用 `ProgressCell`（块级容器自己撑满单元格，F01 §6 第 28 条），
- * 纯文本用 `CellText`（行内元素，第 22 条）。
- */
-
 import * as React from 'react';
 import Box from '@mui/material/Box';
 import IconButton from '@mui/material/IconButton';
 import Stack from '@mui/material/Stack';
-
 import Typography from '@mui/material/Typography';
 import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import SubdirectoryArrowRightIcon from '@mui/icons-material/SubdirectoryArrowRight';
 import FlagOutlinedIcon from '@mui/icons-material/FlagOutlined';
 import GroupOutlinedIcon from '@mui/icons-material/GroupOutlined';
-import type { GridColDef, GridRenderCellParams, GridRowClassNameParams } from '@mui/x-data-grid';
+import {
+  GridLogicOperator,
+  getGridNumericOperators,
+  getGridSingleSelectOperators,
+  getGridStringOperators,
+  useGridApiRef,
+  type GridApi,
+  type GridColDef,
+  type GridColumnVisibilityModel,
+  type GridFilterModel,
+  type GridFilterOperator,
+  type GridSortModel,
+} from '@mui/x-data-grid';
 import LocalDataGrid from '@/components/common/LocalDataGrid';
 import CellText from '@/components/common/CellText';
 import DataTooltip, { textCell } from '@/components/common/DataTooltip';
 import ProgressCell from '@/components/common/ProgressCell';
 import StatusTag from '@/components/common/StatusTag';
 import UserAvatar from '@/components/common/UserAvatar';
-import { isProjectRow, planRowEnd, planRowName, planRowProgress, planRowStart, type PlanRow } from '@/components/plan/planRows';
-import { projectStatusMeta } from '@/components/project/projectMeta';
-import { taskPriorityMeta, taskStatusMeta } from '@/components/task/taskMeta';
+import { buildPlanRows, comparePlanRows, isProjectRow, planPersonOptions, planRowOwner, type PlanRow } from './planRows';
+import { PROJECT_STATUS_OPTIONS, projectStatusMeta } from '@/components/project/projectMeta';
+import { TASK_PRIORITY_OPTIONS, taskPriorityMeta, taskStatusMeta } from '@/components/task/taskMeta';
 import { formatForDisplay, formatNaturalDate } from '@/utils/datetime';
-import type { PlanRole } from '@/types/plan';
+import type { PlanViewPayload } from '@/types/plan';
 
-export interface PlanTableProps {
-  rows: PlanRow[];
+interface PlanTableProps {
+  payload: PlanViewPayload | null;
   loading: boolean;
-  /** 任务行点击（打开抽屉） */
   onOpenTask: (taskId: string) => void;
-  /** 项目行点击（去项目详情） */
   onOpenProject: (projectId: string) => void;
-  /** 当前打开的抽屉任务（高亮所在行） */
   activeTaskId?: string | null;
-  /** 用户时区（`updated_at` 的展示口径与详情页一致） */
   timeZone?: string;
-  /** 空数据时的提示语 */
   emptyHint?: string;
 }
 
-function planRoleLabel(role: PlanRole) {
-  if (role === 'owner') return '持有者';
-  return role === 'member' ? '成员' : '组内访客';
-}
+const roleOptions = [
+  { value: 'owner', label: '持有者' },
+  { value: 'member', label: '成员' },
+  { value: 'guest', label: '组内访客' },
+];
+const statusOptions = PROJECT_STATUS_OPTIONS.map((option) => ({
+  ...option,
+  label: option.value === 'in_progress' ? '进行中 / 运行中'
+    : option.value === 'completed' ? '已完成 / 已结束' : option.label,
+}));
+const singleSelect = getGridSingleSelectOperators();
+const memberOperators: GridFilterOperator[] = singleSelect.filter((op) => op.value !== 'not').map((op) => ({
+  ...op,
+  getApplyFilterFn: (item, column) => {
+    const matches = op.getApplyFilterFn(item, column);
+    return matches && ((members, row, column, apiRef) =>
+      Array.isArray(members) && members.some((id) => matches(id, row, column, apiRef)));
+  },
+}));
 
 function planStatusMeta(row: PlanRow) {
   return isProjectRow(row) ? projectStatusMeta(row.project.status) : taskStatusMeta(row.task.status);
 }
 
+function rowData(row: PlanRow) {
+  return isProjectRow(row) ? row.project : row.task;
+}
+
 export default function PlanTable({
-  rows,
-  loading,
-  onOpenTask,
-  onOpenProject,
-  activeTaskId = null,
-  timeZone,
+  payload, loading, onOpenTask, onOpenProject, activeTaskId, timeZone,
   emptyHint = '当前筛选下没有项目或任务。',
 }: PlanTableProps) {
-  const columns = React.useMemo<GridColDef<PlanRow>[]>(
-    () => [
-      {
-        field: 'name',
-        headerName: '项目 / 任务',
-        flex: 1,
-        // 1440 视口下常用列不横向滚动：下面的固定宽度合计约 1060
-        minWidth: 240,
-        sortable: false,
-        valueGetter: (_value, row) => planRowName(row),
-        renderCell: (params: GridRenderCellParams<PlanRow>) => {
-          const row = params.row;
-          if (isProjectRow(row)) {
-            return (
-              <Stack
-                direction="row"
-                spacing={1}
-                sx={{ alignItems: 'center', height: '100%', minWidth: 0 }}
-              >
-                <Box
-                  sx={{
-                    width: 10,
-                    height: 10,
-                    borderRadius: '50%',
-                    flexShrink: 0,
-                    backgroundColor: row.project.color ?? 'primary.main',
-                  }}
-                />
-                <Typography variant="body2" sx={{ fontWeight: 600 }} noWrap>
-                  {row.project.name}
-                </Typography>
-                {row.project.is_archived ? (
-                  <StatusTag label="已归档" tone="default" variant="outlined" />
-                ) : null}
-              </Stack>
-            );
-          }
-          return (
-            <Stack
-              direction="row"
-              spacing={0.75}
-              sx={{ alignItems: 'center', height: '100%', minWidth: 0, pl: (row.depth - 1) * 2.5 }}
-            >
-              {row.depth > 1 ? (
-                <SubdirectoryArrowRightIcon fontSize="inherit" sx={{ color: 'text.disabled' }} />
-              ) : null}
-              <DataTooltip title={row.task.name}>
-                <Typography variant="body2" noWrap>
-                  {row.task.name}
-                </Typography>
-              </DataTooltip>
-              {row.task.is_milestone ? (
-                <DataTooltip title="里程碑">
-                  <FlagOutlinedIcon fontSize="inherit" sx={{ color: 'warning.main' }} />
-                </DataTooltip>
-              ) : null}
-              {row.task.is_shared ? (
-                <DataTooltip title="已共享给工作组（组内计划里能看到它）">
-                  <GroupOutlinedIcon fontSize="inherit" sx={{ color: 'text.disabled' }} />
-                </DataTooltip>
-              ) : null}
-            </Stack>
-          );
-        },
-      },
-      {
-        field: 'status',
-        headerName: '状态',
-        width: 100,
-        sortable: false,
-        valueGetter: (_value, row) => planStatusMeta(row).label,
-        renderCell: (params: GridRenderCellParams<PlanRow>) => {
-          const meta = planStatusMeta(params.row);
-          return <StatusTag label={meta.label} tone={meta.tone} />;
-        },
-      },
-      {
-        field: 'priority',
-        headerName: '优先级',
-        width: 90,
-        sortable: false,
-        valueGetter: (_value, row) => isProjectRow(row) ? null : taskPriorityMeta(row.task.priority).label,
-        renderCell: (params: GridRenderCellParams<PlanRow>) => {
-          const row = params.row;
-          if (isProjectRow(row)) {
-            return <CellText muted>—</CellText>;
-          }
-          const meta = taskPriorityMeta(row.task.priority);
-          return <StatusTag label={meta.label} tone={meta.tone} variant="outlined" />;
-        },
-      },
-      {
-        field: 'progress',
-        headerName: '进度',
-        width: 130,
-        type: 'number',
-        align: 'left',
-        headerAlign: 'left',
-        sortable: false,
-        valueGetter: (_value, row) => planRowProgress(row),
-        valueFormatter: (value: number) => `${value}%`,
-        renderCell: (params: GridRenderCellParams<PlanRow, number>) => <ProgressCell value={params.value} />,
-      },
-      {
-        field: 'start_date',
-        headerName: '开始',
-        width: 105,
-        sortable: false,
-        valueGetter: (_value, row) => planRowStart(row),
-        valueFormatter: (value) => formatNaturalDate(value as string | null),
-        renderCell: textCell<PlanRow>(),
-      },
-      {
-        field: 'end_date',
-        headerName: '结束',
-        width: 105,
-        sortable: false,
-        valueGetter: (_value, row) => planRowEnd(row),
-        valueFormatter: (value) => formatNaturalDate(value as string | null),
-        renderCell: textCell<PlanRow>(),
-      },
-      {
-        field: 'overdue',
-        headerName: '逾期',
-        width: 90,
-        sortable: false,
-        valueGetter: (_value, row) => {
-          if (isProjectRow(row)) {
-            return row.project.overdue_task_count > 0 ? `${row.project.overdue_task_count} 个` : null;
-          }
-          return row.task.is_overdue ? '已逾期' : null;
-        },
-        renderCell: ({ value }) => value ? <StatusTag label={value} tone="error" /> : <CellText muted>—</CellText>,
-      },
-      {
-        field: 'owner',
-        headerName: '负责人 / 我的角色',
-        width: 130,
-        sortable: false,
-        valueGetter: (_value, row) => isProjectRow(row) ? planRoleLabel(row.project.my_role) : row.task.owner?.display_name,
-        renderCell: (params: GridRenderCellParams<PlanRow>) => {
-          const row = params.row;
-          if (isProjectRow(row)) {
-            const role = row.project.my_role;
-            return role === 'owner' ? <StatusTag label={params.value} tone="primary" />
-              : <StatusTag label={params.value} tone={role === 'member' ? 'default' : 'info'} variant="outlined" />;
-          }
-          const owner = row.task.owner;
-          if (!owner) {
-            return <CellText muted>未指定</CellText>;
-          }
-          // 截断交给 DataGrid 自己（F01 §6 第 29 条）：单元格里不要再套字符截断；
-          // Tooltip 只用于不展开就能看到完整值。
-          return (
-            <DataTooltip title={`${owner.display_name}（${owner.username}）`}>
-              <Stack direction="row" spacing={1} sx={{ alignItems: 'center', minWidth: 0 }}>
-                <UserAvatar user={owner} size={22} />
-                <span>{owner.display_name}</span>
-              </Stack>
-            </DataTooltip>
-          );
-        },
-      },
-      {
-        field: 'members',
-        headerName: '成员',
-        width: 200,
-        sortable: false,
-        valueGetter: (_value, row) => isProjectRow(row) ? null : row.task.members.map((member) => member.display_name).join('、'),
-        renderCell: (params: GridRenderCellParams<PlanRow>) => {
-          const row = params.row;
-          if (isProjectRow(row)) {
-            return <CellText muted>—</CellText>;
-          }
-          if (row.task.members.length === 0) {
-            return <CellText muted>无</CellText>;
-          }
-          const names = params.value;
-          return (
-            <DataTooltip title={names}>
-              <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', minWidth: 0 }}>
-                {row.task.members.slice(0, 4).map((member) => (
-                  <UserAvatar key={member.user_id} user={member} size={22} />
-                ))}
-                <Typography variant="body2" noWrap sx={{ ml: 0.5 }}>
-                  {names}
-                </Typography>
-              </Stack>
-            </DataTooltip>
-          );
-        },
-      },
-      {
-        field: 'updated_at',
-        headerName: '最近更新',
-        width: 160,
-        sortable: false,
-        valueGetter: (_value, row) => formatForDisplay(isProjectRow(row) ? row.project.updated_at : row.task.updated_at, timeZone),
-        renderCell: ({ value }) => <CellText muted>{value}</CellText>,
-      },
-      {
-        field: 'actions',
-        headerName: '操作',
-        width: 70,
-        sortable: false,
-        renderCell: (params: GridRenderCellParams<PlanRow>) => {
-          const row = params.row;
-          const isProject = isProjectRow(row);
-          const label = isProject ? row.project.name : row.task.name;
-          const targetId = isProject ? row.project.id : row.task.id;
-          return (
-            <DataTooltip title={isProject ? '打开项目详情' : '打开任务详情'}>
-              <IconButton
-                size="small"
-                aria-label={`打开${isProject ? '项目' : '任务'} ${label}`}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  if (isProject) {
-                    onOpenProject(targetId);
-                  } else {
-                    onOpenTask(targetId);
-                  }
-                }}
-              >
-                <OpenInNewIcon fontSize="small" />
-              </IconButton>
-            </DataTooltip>
-          );
-        },
-      },
-    ],
-    [onOpenProject, onOpenTask, timeZone],
-  );
+  const apiRef = useGridApiRef() as React.RefObject<GridApi>;
+  const [sort, setSort] = React.useState<GridSortModel>([]);
+  const [filters, setFilters] = React.useState<GridFilterModel>({ items: [] });
+  const [visibility, setVisibility] = React.useState<GridColumnVisibilityModel>({ members: false, updated_at: false });
 
-  return (
-    <LocalDataGrid<PlanRow>
-      rows={rows}
-      columns={columns}
-      getRowId={(row) => row.id}
-      loading={loading}
-      disableColumnMenu
-      disableRowSelectionOnClick
-      hideFooter
-      getRowClassName={(params: GridRowClassNameParams<PlanRow>) =>
-        params.row.kind === 'project'
-          ? 'plan-row-project'
-          : params.row.id === activeTaskId
-            ? 'plan-row-active'
-            : ''
-      }
-      onRowClick={(params) => {
-        if (isProjectRow(params.row)) {
-          onOpenProject(params.row.project.id);
-        } else {
-          onOpenTask(params.row.task.id);
+  const ownerOptions = React.useMemo(() => planPersonOptions([
+    ...(payload?.projects.map((project) => project.owner) ?? []),
+    ...(payload?.tasks.map((task) => task.owner) ?? []),
+  ]), [payload]);
+  const memberOptions = React.useMemo(() => planPersonOptions(payload?.tasks.flatMap((task) => task.members) ?? []), [payload]);
+
+  const columns = React.useMemo<GridColDef<PlanRow>[]>(() => [
+    {
+      field: 'sequence', headerName: '序号', width: 88, sortable: false, filterable: false,
+      disableColumnMenu: true, hideable: false, disableExport: false,
+    },
+    {
+      field: 'name', headerName: '项目 / 任务', flex: 1, minWidth: 198, hideable: false,
+      valueGetter: (_, row) => rowData(row).name,
+      renderCell: ({ row }) => {
+        if (isProjectRow(row)) {
+          const project = row.project;
+          return <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', height: '100%', minWidth: 0 }}>
+            <Box sx={{ width: 9, height: 9, borderRadius: '50%', flexShrink: 0, bgcolor: project.color ?? 'primary.main' }} />
+            <DataTooltip title={project.name}>
+              <Typography variant="body2" sx={{ fontWeight: 600 }} noWrap>{project.name}</Typography>
+            </DataTooltip>
+            {project.kind === 'open_ended' && <StatusTag label="无期限" tone="info" variant="outlined" />}
+          </Stack>;
         }
-      }}
-      slots={{
-        noRowsOverlay: () => (
-          <Stack sx={{ alignItems: 'center', justifyContent: 'center', height: '100%' }} spacing={0.5}>
-            <Typography variant="body2" color="text.secondary">
-              {emptyHint}
-            </Typography>
+        return <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', height: '100%', minWidth: 0, pl: (row.depth - 1) * 2.5 }}>
+          {row.depth > 1 && <SubdirectoryArrowRightIcon fontSize="inherit" sx={{ color: 'text.disabled' }} />}
+          <DataTooltip title={row.task.name}><Typography variant="body2" noWrap>{row.task.name}</Typography></DataTooltip>
+          {row.task.is_milestone && <DataTooltip title="里程碑"><FlagOutlinedIcon fontSize="inherit" color="warning" /></DataTooltip>}
+          {row.task.is_shared && <DataTooltip title="已共享给工作组"><GroupOutlinedIcon fontSize="inherit" sx={{ color: 'text.disabled' }} /></DataTooltip>}
+        </Stack>;
+      },
+    },
+    {
+      field: 'owner', headerName: '负责人', width: 120, type: 'singleSelect', valueOptions: ownerOptions,
+      valueGetter: (_, row) => planRowOwner(row)?.user_id ?? null,
+      valueFormatter: (_, row) => planRowOwner(row)?.display_name ?? '未指定',
+      renderCell: ({ row }) => {
+        const owner = planRowOwner(row);
+        if (!owner) return <CellText muted>未指定</CellText>;
+        return <DataTooltip title={`${owner.display_name}（${owner.username}）`}>
+          <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', height: '100%', minWidth: 0 }}>
+            <UserAvatar user={owner} size={22} />
+            <Typography variant="body2" noWrap>{owner.display_name}</Typography>
           </Stack>
-        ),
-      }}
-      sx={{
-        '& .plan-row-project': {
-          backgroundColor: 'action.hover',
-        },
-        '& .plan-row-project .MuiDataGrid-cell': {
-          fontWeight: 600,
-        },
-        '& .plan-row-active': {
-          backgroundColor: 'action.selected',
-        },
-        border: 0,
-      }}
-      initialState={{
-        columns: {
-          // 成员与最近更新默认收起：常用列在 1440 视口内不横向滚动（列菜单可打开）
-          columnVisibilityModel: { members: false, updated_at: false },
-        },
-      }}
-    />
-  );
+        </DataTooltip>;
+      },
+    },
+    {
+      field: 'my_role', headerName: '我的角色', width: 88, type: 'singleSelect', valueOptions: roleOptions,
+      valueGetter: (_, row) => isProjectRow(row) ? row.project.my_role ?? 'guest' : null,
+      renderCell: ({ value, formattedValue }) => value
+        ? <StatusTag label={formattedValue} tone={value === 'owner' ? 'primary' : value === 'guest' ? 'info' : 'default'} variant="outlined" />
+        : <CellText muted>—</CellText>,
+    },
+    {
+      field: 'status', headerName: '状态', width: 86, type: 'singleSelect', valueOptions: statusOptions,
+      valueGetter: (_, row) => rowData(row).status,
+      valueFormatter: (_, row) => planStatusMeta(row).label,
+      renderCell: ({ row }) => {
+        const meta = planStatusMeta(row);
+        return <StatusTag label={meta.label} tone={meta.tone} />;
+      },
+    },
+    {
+      field: 'priority', headerName: '优先级', width: 76, type: 'singleSelect', valueOptions: TASK_PRIORITY_OPTIONS,
+      valueGetter: (_, row) => isProjectRow(row) ? null : row.task.priority,
+      renderCell: ({ row }) => {
+        if (isProjectRow(row)) return <CellText muted>—</CellText>;
+        const meta = taskPriorityMeta(row.task.priority);
+        return <StatusTag label={meta.label} tone={meta.tone} variant="outlined" />;
+      },
+    },
+    {
+      field: 'progress', headerName: '进度', width: 121, type: 'number', align: 'left', headerAlign: 'left',
+      valueGetter: (_, row) => rowData(row).progress,
+      valueFormatter: (value: number | null, row) => value == null && isProjectRow(row)
+        ? `不适用 · 在办 ${row.project.open_task_count ?? 0} · 里程碑 ${row.project.milestone_count ?? 0}`
+        : `${value}%`,
+      renderCell: ({ row, value }) => value == null && isProjectRow(row)
+        ? <Stack sx={{ height: '100%', justifyContent: 'center' }}>
+          <CellText muted>不适用</CellText>
+          <Typography variant="caption" color="text.secondary" noWrap>
+            在办 {row.project.open_task_count} · 里程碑 {row.project.milestone_count}
+          </Typography>
+        </Stack>
+        : <ProgressCell value={value} />,
+    },
+    {
+      field: 'start_date', headerName: '开始', width: 98,
+      valueGetter: (_, row) => rowData(row).start_date, valueFormatter: (value) => formatNaturalDate(value), renderCell: textCell<PlanRow>(),
+    },
+    {
+      field: 'end_date', headerName: '结束', width: 98,
+      valueGetter: (_, row) => rowData(row).end_date,
+      valueFormatter: (value) => value == null ? '无期限' : formatNaturalDate(value), renderCell: textCell<PlanRow>(),
+    },
+    {
+      field: 'overdue', headerName: '逾期', width: 90,
+      valueGetter: (_, row) => isProjectRow(row)
+        ? row.project.is_overdue ? '项目逾期'
+          : row.project.overdue_task_count ? `任务 ${row.project.overdue_task_count} 个` : null
+        : row.task.is_overdue ? '已逾期' : null,
+      renderCell: ({ value }) => value ? <StatusTag label={value} tone="error" /> : <CellText muted>—</CellText>,
+    },
+    {
+      field: 'members', headerName: '成员', width: 170, type: 'singleSelect', valueOptions: memberOptions,
+      filterOperators: memberOperators,
+      valueGetter: (_, row) => isProjectRow(row) ? null : row.task.members.map((member) => member.user_id),
+      valueFormatter: (_, row) => isProjectRow(row) ? '' : row.task.members.map((member) => member.display_name).join('、'),
+      renderCell: ({ row, formattedValue }) => isProjectRow(row) || row.task.members.length === 0
+        ? <CellText muted>—</CellText>
+        : <DataTooltip title={formattedValue}><Typography variant="body2" noWrap>{formattedValue}</Typography></DataTooltip>,
+    },
+    {
+      field: 'updated_at', headerName: '最近更新', width: 160,
+      valueGetter: (_, row) => rowData(row).updated_at,
+      valueFormatter: (value: string) => formatForDisplay(value, timeZone), renderCell: textCell<PlanRow>(),
+    },
+    {
+      field: 'actions', headerName: '操作', width: 56, sortable: false, disableColumnMenu: true,
+      renderCell: ({ row, hasFocus }) => <DataTooltip title={isProjectRow(row) ? '打开项目详情' : '打开任务详情'}>
+        <IconButton
+          size="small"
+          tabIndex={hasFocus ? 0 : -1}
+          aria-label={`打开${isProjectRow(row) ? '项目' : '任务'} ${rowData(row).name}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            (isProjectRow(row) ? onOpenProject : onOpenTask)(row.id);
+          }}
+        >
+          <OpenInNewIcon fontSize="small" />
+        </IconButton>
+      </DataTooltip>,
+    },
+  ], [ownerOptions, memberOptions, timeZone, onOpenProject, onOpenTask]);
+
+  const rows = React.useMemo(() => {
+    function readValue(column: GridColDef<PlanRow>, row: PlanRow) {
+      return column.valueGetter?.(undefined as never, row, column, apiRef);
+    }
+    const tests = filters.items.flatMap((item) => {
+      const column = columns.find((candidate) => candidate.field === item.field);
+      if (!column || column.filterable === false) return [];
+      const operators = column.filterOperators ?? (column.type === 'singleSelect' ? singleSelect
+        : column.type === 'number' ? getGridNumericOperators() : getGridStringOperators());
+      const test = operators.find((op) => op.value === item.operator)?.getApplyFilterFn(item, column);
+      return test ? [(row: PlanRow) => test(readValue(column, row), row, column, apiRef)] : [];
+    });
+    const tokens = (filters.quickFilterValues ?? []).map((value: unknown) => String(value).trim().toLocaleLowerCase()).filter(Boolean);
+    const searchColumns = columns.filter((column) => column.valueGetter && column.filterable !== false &&
+      (filters.quickFilterExcludeHiddenColumns === false || visibility[column.field] !== false));
+    const matches = (row: PlanRow) => {
+      if (tests.length && !(filters.logicOperator === GridLogicOperator.Or ? tests.some((test) => test(row)) : tests.every((test) => test(row)))) return false;
+      if (!tokens.length) return true;
+      const values = searchColumns.map((column) => {
+        const value = readValue(column, row);
+        if (column.field === 'owner') {
+          const owner = planRowOwner(row);
+          return owner ? `${owner.display_name} ${owner.username}`.toLocaleLowerCase() : '未指定';
+        }
+        if (column.field === 'my_role') return roleOptions.find((role) => role.value === value)?.label ?? '';
+        if (column.field === 'priority') return isProjectRow(row) ? '' : taskPriorityMeta(row.task.priority).label;
+        return String(column.valueFormatter?.(value as never, row, column, apiRef) ?? value ?? '').toLocaleLowerCase();
+      });
+      const hasToken = (token: string) => values.some((value) => value.includes(token));
+      return filters.quickFilterLogicOperator === GridLogicOperator.Or ? tokens.some(hasToken) : tokens.every(hasToken);
+    };
+    const item = sort[0];
+    return buildPlanRows(payload, matches, item?.sort
+      ? (left, right) => comparePlanRows(left, right, item.field, item.sort === 'desc') : undefined);
+  }, [payload, filters, sort, columns, visibility, apiRef]);
+
+  const getRowsToExport = () => rows.map((row) => row.id);
+
+  return <LocalDataGrid<PlanRow>
+    apiRef={apiRef}
+    rows={rows}
+    columns={columns}
+    loading={loading}
+    filterMode="server"
+    filterModel={filters}
+    onFilterModelChange={setFilters}
+    sortingMode="server"
+    sortModel={sort}
+    onSortModelChange={setSort}
+    columnVisibilityModel={visibility}
+    onColumnVisibilityModelChange={setVisibility}
+    rowSelection={false}
+    hideFooter
+    onRowClick={({ row }) => (isProjectRow(row) ? onOpenProject : onOpenTask)(row.id)}
+    getRowClassName={({ row }) => isProjectRow(row) ? 'plan-row-project' : row.id === activeTaskId ? 'plan-row-active' : ''}
+    slots={{
+      noRowsOverlay: () => (
+        <Stack sx={{ alignItems: 'center', justifyContent: 'center', height: '100%' }}>
+          <Typography variant="body2" color="text.secondary">{payload?.projects.length ? '没有匹配的行。' : emptyHint}</Typography>
+        </Stack>
+      ),
+    }}
+    slotProps={{
+      toolbar: { csvOptions: { utf8WithBom: true, getRowsToExport }, printOptions: { getRowsToExport } },
+    }}
+    sx={{
+      '& .plan-row-project': { bgcolor: 'action.hover' },
+      '& .plan-row-active': { bgcolor: 'action.selected' },
+      '& .MuiDataGrid-row': { cursor: 'pointer' },
+      border: 0,
+    }}
+  />;
 }

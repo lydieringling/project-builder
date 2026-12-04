@@ -37,7 +37,7 @@ export default function BlankLayout() {
       >
         <Toolbar sx={{ minHeight: 64 }}>
           <Link to="/login" style={{ textDecoration: 'none' }} aria-label="Worklane 登录页">
-            <AppLogo height={26} />
+            <AppLogo />
           </Link>
           <Box sx={{ ml: 'auto' }}>
             <ThemeSwitcher />

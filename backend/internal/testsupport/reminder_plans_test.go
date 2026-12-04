@@ -540,7 +540,7 @@ func TestP02LegacyUpgradeAndRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	version, dirty, err := migrator.Version()
-	if err != nil || version != 13 || dirty {
+	if err != nil || version != 15 || dirty {
 		t.Fatal(version, dirty, err)
 	}
 }
@@ -596,7 +596,8 @@ func TestP02MailpitDeliveryEvidence(t *testing.T) {
 	h, _, _, task := p02Fixture(t, "2026-10-10")
 	name := fmt.Sprintf("P02-Mailpit-%d", time.Now().UnixNano())
 	p02SQL(t, h, task, h.Clock.Now(), `UPDATE tasks SET name=$2 WHERE id=$1`, name)
-	sender, err := mail.NewSMTP(mail.SMTPConfig{Host: "127.0.0.1", Port: 11025, FromAddress: "p02@example.test", Timeout: 5 * time.Second})
+	host, port := splitHostPort(t, mailpitSMTPAddr)
+	sender, err := mail.NewSMTP(mail.SMTPConfig{Host: host, Port: port, FromAddress: "p02@example.test", Timeout: 5 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}

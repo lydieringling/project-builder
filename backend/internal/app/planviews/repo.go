@@ -2,7 +2,7 @@
 //
 // 设计立场（这一层必须理解，否则会误以为它与 projects/tasks 重复）：
 //
-//  1. 本模块**只读**：没有事务、没有 CAS、没有写路径，因此也不持有 idgen 与版本校验。
+//  1. 本模块**只读**：用事务快照读取，没有 CAS、没有写路径，因此也不持有 idgen 与版本校验。
 //  2. 权限判定**不在 SQL 里**。SQL 只负责两件事：
 //     a) 视图范围（"我的项目" / "本组已共享的项目与任务"），这是视图定义，不是权限规则；
 //     b) 机械筛选（状态、优先级、日期区间、成员/持有者、归档与逻辑删除）。
@@ -34,7 +34,7 @@ import (
 // projectColumns 是 projects 表在计划视图中的列清单。
 const projectColumns = `p.id, p.name, p.description, p.created_by, p.group_id,
 	p.status, p.visibility, p.start_date, p.end_date, p.color, p.archived_at,
-	p.created_at, p.updated_at, p.progress`
+	p.created_at, p.updated_at, p.progress, p.kind, p.has_tasks`
 
 // projectFactColumns 是权限判定所需的"原始事实"。
 //
@@ -46,7 +46,7 @@ const projectFactColumns = `
 	g.status AS group_status,
 	gm.role AS group_role,
 	gm.status AS group_member_status,
-	owner.user_id AS owner_id,
+	owner.user_id AS owner_id, owner_user.display_name, owner_user.username,
 	COALESCE(actor.system_role, '') AS actor_system_role`
 
 // ProjectRecord 是项目在计划视图中的投影。
@@ -60,7 +60,9 @@ type ProjectRecord struct {
 	Status      string
 	Visibility  string
 	StartDate   time.Time
-	EndDate     time.Time
+	EndDate     *time.Time
+	Kind        string
+	HasTasks    bool
 	Color       *string
 	ArchivedAt  *time.Time
 	CreatedAt   time.Time
@@ -74,7 +76,7 @@ type ProjectRecord struct {
 	GroupRole         *string
 	GroupMemberStatus *string
 	// OwnerID 是项目持有者；数据库的部分唯一索引保证最多一个。
-	OwnerID *string
+	Owner *domain.UserSummary
 	// ActorSystemRole 是当前请求用户的系统角色（member / admin）。
 	//
 	// 与 projects / groups 模块同样的处理：权限判定需要它才能对系统管理员放行，
@@ -93,6 +95,8 @@ func (r ProjectRecord) ToDomain() domain.Project {
 		Visibility: r.Visibility,
 		StartDate:  r.StartDate,
 		EndDate:    r.EndDate,
+		Kind:       r.Kind,
+		HasTasks:   r.HasTasks,
 		ArchivedAt: r.ArchivedAt,
 	}
 }
@@ -204,6 +208,7 @@ type Scope struct {
 
 // ProjectFilter 是项目侧的机械筛选。
 type ProjectFilter struct {
+	Kind      *string
 	ProjectID *string
 	Status    *string
 	OwnerID   *string
@@ -275,13 +280,14 @@ func (r *Repository) Projects(
 		  LEFT JOIN group_members gm ON gm.group_id = p.group_id AND gm.user_id = $1
 		  LEFT JOIN project_members owner
 		         ON owner.project_id = p.id AND owner.role = 'owner'
+		  LEFT JOIN users owner_user ON owner_user.id = owner.user_id
 		  LEFT JOIN users actor ON actor.id = $1
 		 WHERE 1 = 1`
 	args := []any{scope.ActorID}
 
 	query, args = appendProjectScope(query, args, scope)
 	query, args = appendProjectFilters(query, args, filter.Project)
-	query += ` ORDER BY p.end_date, p.id`
+	query += ` ORDER BY p.end_date NULLS LAST, p.id`
 
 	rows, err := r.pool.Query(ctx, query, args...)
 	if err != nil {
@@ -328,6 +334,10 @@ func appendProjectFilters(query string, args []any, filter ProjectFilter) (strin
 		args = append(args, *filter.ProjectID)
 		query += fmt.Sprintf(` AND p.id = $%d`, len(args))
 	}
+	if filter.Kind != nil {
+		args = append(args, *filter.Kind)
+		query += fmt.Sprintf(` AND p.kind = $%d`, len(args))
+	}
 	if filter.Status != nil {
 		args = append(args, *filter.Status)
 		query += fmt.Sprintf(` AND p.status = $%d`, len(args))
@@ -358,6 +368,7 @@ func (r *Repository) Tasks(ctx context.Context, scope Scope, filter Filter) ([]T
 		  LEFT JOIN group_members gm ON gm.group_id = p.group_id AND gm.user_id = $1
 		  LEFT JOIN project_members owner
 		         ON owner.project_id = p.id AND owner.role = 'owner'
+		  LEFT JOIN users owner_user ON owner_user.id = owner.user_id
 		  LEFT JOIN users ub ON ub.id = t.updated_by
 		  LEFT JOIN LATERAL (` + taskMembersLateral + `) members ON TRUE
 		 WHERE t.deleted_at IS NULL`
@@ -422,6 +433,7 @@ func (r *Repository) FindProject(
 		  LEFT JOIN group_members gm ON gm.group_id = p.group_id AND gm.user_id = $2
 		  LEFT JOIN project_members owner
 		         ON owner.project_id = p.id AND owner.role = 'owner'
+		  LEFT JOIN users owner_user ON owner_user.id = owner.user_id
 		  LEFT JOIN users actor ON actor.id = $2
 		 WHERE p.id = $1`
 
@@ -527,20 +539,23 @@ func scanTask(row interface{ Scan(dest ...any) error }) (TaskRecord, error) {
 // scanProject 读取一行项目。
 func scanProject(row interface{ Scan(dest ...any) error }) (ProjectRecord, error) {
 	var record ProjectRecord
-	var actorRole *string
+	var actorRole, ownerID, ownerName, ownerUsername *string
 
 	err := row.Scan(
 		&record.ID, &record.Name, &record.Description, &record.CreatedBy, &record.GroupID,
 		&record.Status, &record.Visibility, &record.StartDate, &record.EndDate,
-		&record.Color, &record.ArchivedAt, &record.CreatedAt, &record.UpdatedAt, &record.Progress,
+		&record.Color, &record.ArchivedAt, &record.CreatedAt, &record.UpdatedAt, &record.Progress, &record.Kind, &record.HasTasks,
 		&actorRole, &record.GroupStatus, &record.GroupRole, &record.GroupMemberStatus,
-		&record.OwnerID, &record.ActorSystemRole,
+		&ownerID, &ownerName, &ownerUsername, &record.ActorSystemRole,
 	)
 	if err != nil {
 		return ProjectRecord{}, err
 	}
 	if actorRole != nil {
 		record.ActorRole = *actorRole
+	}
+	if ownerID != nil && ownerName != nil && ownerUsername != nil {
+		record.Owner = &domain.UserSummary{UserID: *ownerID, DisplayName: *ownerName, Username: *ownerUsername}
 	}
 	return record, nil
 }

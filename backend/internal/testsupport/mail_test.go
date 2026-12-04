@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -25,10 +26,17 @@ import (
 // Mailpit（SMTP 127.0.0.1:11025，HTTP 127.0.0.1:18025）。Mailpit 不校验凭据，
 // 因此本用例不需要任何密码；依赖不可达时按本项目惯例 skip 而不是失败。
 
-const (
-	mailpitSMTPAddr = "127.0.0.1:11025"
-	mailpitAPIURL   = "http://127.0.0.1:18025/api/v1/messages"
+var (
+	mailpitSMTPAddr = mailpitEndpoint("TEST_MAILPIT_SMTP_ADDR", "127.0.0.1:11025")
+	mailpitAPIURL   = mailpitEndpoint("TEST_MAILPIT_API_URL", "http://127.0.0.1:18025/api/v1/messages")
 )
+
+func mailpitEndpoint(key, fallback string) string {
+	if value := os.Getenv(key); value != "" {
+		return value
+	}
+	return fallback
+}
 
 // TestMailpitAcceptsRealSMTPDelivery 覆盖"应用发送实现 → 真实 SMTP → 收件箱"这一段。
 func TestMailpitAcceptsRealSMTPDelivery(t *testing.T) {

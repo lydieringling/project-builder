@@ -65,6 +65,7 @@ import TaskFormDialog, {
 import { TASK_STATUS_OPTIONS, taskPriorityMeta, taskStatusMeta } from '@/components/task/taskMeta';
 import { useApiError } from '@/hooks/useApiError';
 import { useDialogs } from '@/hooks/useDialogs';
+import { useProjectGantt } from '@/hooks/useProjectGantt';
 import { useGroupOptions } from '@/hooks/useGroupOptions';
 import { useListQuery } from '@/hooks/useListQuery';
 import { useNotifications } from '@/hooks/useNotifications';
@@ -100,9 +101,9 @@ function buildProjectPatch(
   project: Project,
 ): Omit<UpdateProjectBody, 'expected_updated_at'> {
   const patch: Omit<UpdateProjectBody, 'expected_updated_at'> = {};
-  if (!project.has_tasks && !project.archived_at) {
+  if (!project.has_tasks) {
     if (values.status !== project.status) patch.status = values.status;
-    if (values.progress !== project.progress) patch.progress = values.progress;
+    if (project.kind !== 'open_ended' && values.progress !== project.progress) patch.progress = values.progress;
   }
   if (values.name !== project.name) {
     patch.name = values.name;
@@ -119,7 +120,7 @@ function buildProjectPatch(
   if (values.start_date !== project.start_date) {
     patch.start_date = values.start_date;
   }
-  if (values.end_date !== project.end_date) {
+  if (project.kind !== 'open_ended' && values.end_date !== project.end_date) {
     patch.end_date = values.end_date;
   }
   return patch;
@@ -136,6 +137,11 @@ function useProjectResource(projectId: string) {
 
 export default function ProjectDetailView() {
   const { projectId = '' } = useParams();
+  const account = useAuthStore((state) => state.user?.id);
+  return <ProjectDetail key={`${account ?? ''}:${projectId}`} projectId={projectId} />;
+}
+
+function ProjectDetail({ projectId }: { projectId: string }) {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const taskId = searchParams.get('taskId');
@@ -171,15 +177,15 @@ export default function ProjectDetailView() {
   }, [projectError, handle]);
 
   const canManage = project ? permission.canManageProject(project) : false;
-  // 项目附件写权限 = 项目级 PermWrite（成员 / group_editable 组员 / 管理员），与"改项目本身"不同
-  const canWriteProject = project ? permission.canWriteProjectContent(project) : false;
-  // 任务与任务成员的写权限依据是「项目权限 + 任务是否共享」（F01 §6 第 8 条），与"是否是任务成员"无关
-  const canWriteTasks = project
-    ? permission.canWriteTasksOfProject(project) && !permission.isProjectReadOnly(project)
-    : false;
-
+  const openEnded = project?.kind === 'open_ended';
+  const lifecycle = useProjectGantt(openEnded ? projectId : null);
+  const canCreateTask = project?.can_create_task === true;
   const readOnly = project ? permission.isProjectReadOnly(project) : false;
   const statusMeta = projectStatusMeta(project?.status);
+  const reloadLifecycle = lifecycle.reload;
+  React.useEffect(() => {
+    if (openEnded && statisticsRevision > 0) reloadLifecycle();
+  }, [openEnded, statisticsRevision, reloadLifecycle]);
   const visibilityMeta = projectVisibilityMeta(project?.visibility);
   const membershipMeta = projectMembershipMeta(project?.membership_role ?? null);
 
@@ -222,6 +228,24 @@ export default function ProjectDetailView() {
     }
   }, [tasksError, handle]);
 
+  const confirmFinish = React.useCallback(() => dialogs.confirm(
+    '将项目标为已完成？若已启用自动归档，连续完成满 168 小时后会自动归档。',
+    { title: '结束无期限项目', okText: '确认结束', cancelText: '取消', severity: 'warning' },
+  ), [dialogs]);
+
+  const changeLifecycle = React.useCallback(async (status: 'completed' | 'in_progress') => {
+    if (status === 'completed' && !await confirmFinish()) return;
+    setSaving(true);
+    try {
+      const outcome = await saveProject({ status });
+      if (outcome.ok) show(status === 'completed' ? '项目已结束。' : '项目已重新打开。', { severity: 'success' });
+      else if (outcome.resolution === 'aborted') handle(outcome.error);
+      reloadLifecycle();
+    } finally {
+      setSaving(false);
+    }
+  }, [confirmFinish, handle, reloadLifecycle, saveProject, show]);
+
   const handleSave = React.useCallback(
     async (values: ProjectFormValues) => {
       if (!project) {
@@ -233,6 +257,7 @@ export default function ProjectDetailView() {
         setEditOpen(false);
         return;
       }
+      if (project.kind === 'open_ended' && patch.status === 'completed' && !await confirmFinish()) return;
       setSaving(true);
       setSaveError(null);
       const outcome = await saveProject(patch);
@@ -254,7 +279,7 @@ export default function ProjectDetailView() {
         show('已保留你的修改，请检查后再次保存。', { severity: 'warning' });
       }
     },
-    [project, saveProject, show],
+    [confirmFinish, project, saveProject, show],
   );
 
   const handleArchive = React.useCallback(async () => {
@@ -285,9 +310,9 @@ export default function ProjectDetailView() {
   }, [dialogs, handle, project, reloadProject, show]);
 
   const handleRestore = React.useCallback(async () => {
-    if (!project || !await dialogs.confirm(`确认解除「${project.name}」的归档？有任务时恢复自动汇总，无任务时按当前进度恢复状态。`, { title: '解除归档', okText: '解除归档', cancelText: '取消' })) return;
+    if (!project || !await dialogs.confirm(`确认解除「${project.name}」的归档？解除后该项目将永久豁免自动归档。`, { title: '解除归档', okText: '解除归档', cancelText: '取消' })) return;
     try {
-      await updateProject(project.id, { status: project.progress === 100 ? 'completed' : project.progress > 0 ? 'in_progress' : 'not_started', expected_updated_at: project.updated_at });
+      await updateProject(project.id, { status: project.pre_archive_status ?? (project.progress === 100 ? 'completed' : (project.progress ?? 0) > 0 ? 'in_progress' : 'not_started'), expected_updated_at: project.updated_at });
       show('已解除归档。', { severity: 'success' });
     } catch (error) { handle(error); }
     finally { await reloadProject(); reloadTasks(); }
@@ -525,6 +550,12 @@ export default function ProjectDetailView() {
               </Button>
             </span>
           </Tooltip>
+          {openEnded && !project.has_tasks && canManage && !readOnly && (
+            <Button variant="outlined" disabled={saving}
+              onClick={() => void changeLifecycle(project.status === 'completed' ? 'in_progress' : 'completed')}>
+              {project.status === 'completed' ? '重新打开项目' : '结束项目'}
+            </Button>
+          )}
           {permission.canRestoreProject(project) ? <Button variant="outlined" onClick={() => void handleRestore()}>解除归档</Button> : null}
           <Tooltip title={readOnly ? '项目已归档' : '归档后只读，可解除归档'}>
             <span>
@@ -546,7 +577,7 @@ export default function ProjectDetailView() {
         {readOnly ? (
           <Alert severity="warning">
             <AlertTitle>项目已归档（只读）</AlertTitle>
-            项目及其任务仅供查看。持有者或系统管理员可解除归档，恢复任务汇总和编辑。
+            持有者或系统管理员可以解除归档并恢复编辑。
           </Alert>
         ) : null}
 
@@ -561,6 +592,8 @@ export default function ProjectDetailView() {
 
         <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap', gap: 1 }}>
           <StatusTag label={statusMeta.label} tone={statusMeta.tone} />
+          {openEnded && <StatusTag label="无期限" tone="info" variant="outlined" />}
+          {project.is_overdue && <StatusTag label="项目逾期" tone="error" />}
           <StatusTag label={visibilityMeta.label} tone={visibilityMeta.tone} variant="outlined" />
           {project.overdue_task_count > 0 ? (
             <StatusTag label={`逾期任务 ${project.overdue_task_count}`} tone="error" />
@@ -574,7 +607,8 @@ export default function ProjectDetailView() {
             </Typography>
             <InfoRow label="工作组" value={groupNameById.get(project.group_id) ?? '—'} />
             <InfoRow label="开始日期" value={formatNaturalDate(project.start_date)} />
-            <InfoRow label="结束日期" value={formatNaturalDate(project.end_date)} />
+            <InfoRow label="结束日期" value={openEnded ? '无期限' : formatNaturalDate(project.end_date)} />
+            <InfoRow label="负责人" value={project.owner?.display_name ?? '未指定'} />
             <InfoRow label="我的角色" value={membershipMeta?.label ?? '非成员'} />
             <InfoRow label="颜色" value={project.color || '—'} />
           </Stack>
@@ -582,17 +616,22 @@ export default function ProjectDetailView() {
             <Typography variant="subtitle2" color="text.secondary">
               进度
             </Typography>
-            <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-              <LinearProgress
-                variant="determinate"
-                value={project.progress}
-                sx={{ flex: 1, height: 8, borderRadius: 4 }}
-              />
-              <Typography variant="body2">{project.progress}%</Typography>
-            </Stack>
-            <Typography variant="caption" color="text.secondary">
-              {project.has_tasks ? '一级任务等权汇总，下级逐层参与；取消分支不计入' : '无任务，状态和进度由项目手工维护'}
-            </Typography>
+            {project.progress == null ? <>
+              <InfoRow label="项目进度" value="不适用" />
+              <InfoRow label="在办任务" value={lifecycle.payload?.project.open_task_count ?? '—'} />
+              <InfoRow label="可见里程碑" value={lifecycle.payload?.project.milestone_count ?? '—'} />
+              <Typography variant="caption" color="text.secondary">
+                {project.has_tasks ? '状态按一级任务汇总' : '状态由项目持有者维护'}
+              </Typography>
+            </> : <>
+              <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+                <LinearProgress variant="determinate" value={project.progress} sx={{ flex: 1, height: 8, borderRadius: 4 }} />
+                <Typography variant="body2">{project.progress}%</Typography>
+              </Stack>
+              <Typography variant="caption" color="text.secondary">
+                {project.has_tasks ? '按一级任务汇总' : '由项目持有者维护'}
+              </Typography>
+            </>}
           </Stack>
           <Stack spacing={1} sx={{ minWidth: 240 }}>
             <Typography variant="subtitle2" color="text.secondary">
@@ -603,6 +642,10 @@ export default function ProjectDetailView() {
               label="归档时间"
               value={project.archived_at ? formatForDisplay(project.archived_at, userTimeZone) : '—'}
             />
+            {project.archive_source && <InfoRow label="归档来源" value={project.archive_source === 'automatic' ? '自动归档' : '手动归档'} />}
+            {project.completed_at && <InfoRow label="完成时间" value={formatForDisplay(project.completed_at, userTimeZone)} />}
+            {project.auto_archive_due_at && <InfoRow label={project.auto_archive_enabled ? '预计自动归档' : '满足归档条件（自动归档暂停）'} value={formatForDisplay(project.auto_archive_due_at, userTimeZone)} />}
+            {project.auto_archive_exempt_at && <InfoRow label="自动归档" value="已永久豁免" />}
             <InfoRow label="创建者" value={project.created_by} />
           </Stack>
         </Stack>
@@ -634,7 +677,7 @@ export default function ProjectDetailView() {
 
         <AttachmentPanel
           target={{ kind: 'project', id: project.id }}
-          canWrite={canWriteProject}
+          permissionVersion={`${project.updated_at}:${project.can_upload_attachment}`}
           canPurgeAll={project.membership_role === 'owner'}
         />
 
@@ -645,13 +688,13 @@ export default function ProjectDetailView() {
           <Typography variant="h6" component="h2">
             任务
           </Typography>
-          <Tooltip title={canWriteTasks ? '' : '你在这个项目上没有写任务的权限，或项目已归档'}>
+          <Tooltip title={canCreateTask ? '' : '当前项目无法分配任务'}>
             <span>
               <Button
                 size="medium"
                 variant="contained"
                 startIcon={<AddIcon />}
-                disabled={!canWriteTasks}
+                disabled={!canCreateTask}
                 onClick={() => {
                   setCreateTaskError(null);
                   setCreateTaskOpen(true);

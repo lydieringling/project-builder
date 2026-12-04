@@ -16,6 +16,15 @@ export function validDate(value: string) {
 // UTC is used only to calculate the distance between calendar dates, never to convert a task date.
 export const dayDistance = (date: string, today: string) =>
   Math.round((Date.parse(`${date}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000);
+
+export function statisticsRangeError(from: string, to: string, today?: string) {
+  if ((from && !validDate(from)) || (to && !validDate(to))) return '请输入完整有效的日期。';
+  if (today && (!from || !to)) return '请填写周期开始和结束日期。';
+  if (from && to && from > to) return '开始日期不能晚于结束日期。';
+  if (today && from > today) return '周期开始日期不能晚于今天。';
+  if (today && dayDistance(to, from) > 366) return '周期跨度不能超过 366 天。';
+  return '';
+}
 export function dueBucket(task: PlanTask, today: string): number | null {
   if (!isOpen(task)) return null;
   if (task.is_overdue) return 0;

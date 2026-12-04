@@ -55,13 +55,14 @@ func (h *Handler) Register(api *gin.RouterGroup) {
 
 // createRequest 对应接口契约 4.5 POST /projects。
 type createRequest struct {
-	Name        string       `json:"name" validate:"required"`
-	GroupID     string       `json:"group_id" validate:"required"`
-	StartDate   httpapi.Date `json:"start_date"`
-	EndDate     httpapi.Date `json:"end_date"`
-	Description *string      `json:"description"`
-	Visibility  *string      `json:"visibility"`
-	Color       *string      `json:"color"`
+	Name        string        `json:"name" validate:"required"`
+	GroupID     string        `json:"group_id" validate:"required"`
+	StartDate   httpapi.Date  `json:"start_date"`
+	EndDate     *httpapi.Date `json:"end_date"`
+	Kind        *string       `json:"kind"`
+	Description *string       `json:"description"`
+	Visibility  *string       `json:"visibility"`
+	Color       *string       `json:"color"`
 }
 
 // updateRequest 对应 PATCH /projects/{project_id}。
@@ -88,6 +89,7 @@ type archiveRequest struct {
 type queryRequest struct {
 	GroupID         *string `json:"group_id"`
 	Status          *string `json:"status"`
+	Kind            *string `json:"kind"`
 	OwnerID         *string `json:"owner_id"`
 	Name            *string `json:"name"`
 	IncludeArchived *bool   `json:"include_archived"`
@@ -124,18 +126,29 @@ type projectResponse struct {
 	Status      string  `json:"status"`
 	Visibility  string  `json:"visibility"`
 	StartDate   string  `json:"start_date"`
-	EndDate     string  `json:"end_date"`
+	EndDate     *string `json:"end_date"`
+	Kind        string  `json:"kind"`
 	Color       *string `json:"color"`
 	ArchivedAt  *string `json:"archived_at"`
 
 	// 派生字段：查询时计算，不持久化。
-	Progress         int `json:"progress"`
-	OverdueTaskCount int `json:"overdue_task_count"`
+	Progress         *int `json:"progress"`
+	OverdueTaskCount int  `json:"overdue_task_count"`
 
 	// MembershipRole 是当前用户在本项目的角色；非项目成员时为 null。
 	MembershipRole *string `json:"membership_role"`
 
-	UpdatedAt string `json:"updated_at"`
+	UpdatedAt           string              `json:"updated_at"`
+	Owner               *domain.UserSummary `json:"owner"`
+	IsOverdue           bool                `json:"is_overdue"`
+	CanUploadAttachment bool                `json:"can_upload_attachment"`
+	CanCreateTask       bool                `json:"can_create_task"`
+	CompletedAt         *string             `json:"completed_at"`
+	AutoArchiveDueAt    *string             `json:"auto_archive_due_at"`
+	AutoArchiveEnabled  bool                `json:"auto_archive_enabled"`
+	AutoArchiveExemptAt *string             `json:"auto_archive_exempt_at"`
+	ArchiveSource       *string             `json:"archive_source"`
+	PreArchiveStatus    *string             `json:"pre_archive_status"`
 }
 
 // memberResponse 是项目成员对外表示。
@@ -152,27 +165,39 @@ type memberResponse struct {
 
 // newProjectResponse 把仓储记录投影为对外结构。
 func newProjectResponse(record ProjectRecord) projectResponse {
-	var archivedAt *string
-	if record.ArchivedAt != nil {
-		formatted := domain.FormatTimestamp(*record.ArchivedAt)
-		archivedAt = &formatted
-	}
 	response := projectResponse{
-		HasTasks:         record.HasTasks,
-		ID:               record.ID,
-		Name:             record.Name,
-		GroupID:          record.GroupID,
-		Description:      record.Description,
-		CreatedBy:        record.CreatedBy,
-		Status:           record.Status,
-		Visibility:       record.Visibility,
-		StartDate:        domain.FormatDate(record.StartDate),
-		EndDate:          domain.FormatDate(record.EndDate),
-		Color:            record.Color,
-		ArchivedAt:       archivedAt,
-		Progress:         record.Progress,
-		OverdueTaskCount: record.OverdueTaskCount,
-		UpdatedAt:        domain.FormatTimestamp(record.UpdatedAt),
+		HasTasks:            record.HasTasks,
+		ID:                  record.ID,
+		Name:                record.Name,
+		GroupID:             record.GroupID,
+		Description:         record.Description,
+		CreatedBy:           record.CreatedBy,
+		Status:              record.Status,
+		Visibility:          record.Visibility,
+		StartDate:           domain.FormatDate(record.StartDate),
+		EndDate:             domain.FormatOptionalDate(record.EndDate),
+		Kind:                record.Kind,
+		Color:               record.Color,
+		ArchivedAt:          domain.FormatOptionalTimestamp(record.ArchivedAt),
+		Owner:               record.Owner,
+		IsOverdue:           record.IsOverdue,
+		CanUploadAttachment: record.CanUploadAttachment,
+		CanCreateTask:       record.CanCreateTask,
+		CompletedAt:         domain.FormatOptionalTimestamp(record.CompletedAt),
+		AutoArchiveEnabled:  record.AutoArchiveEnabled,
+		AutoArchiveExemptAt: domain.FormatOptionalTimestamp(record.AutoArchiveExemptAt),
+		ArchiveSource:       record.ArchiveSource,
+		PreArchiveStatus:    record.PreArchiveStatus,
+		OverdueTaskCount:    record.OverdueTaskCount,
+		UpdatedAt:           domain.FormatTimestamp(record.UpdatedAt),
+	}
+	if record.Kind != domain.ProjectKindOpenEnded {
+		response.Progress = &record.Progress
+	}
+	if record.Status == domain.ProjectStatusCompleted && !record.ToDomain().IsArchived() &&
+		record.CompletedAt != nil && record.AutoArchiveExemptAt == nil {
+		due := record.CompletedAt.Add(domain.ProjectArchiveGrace)
+		response.AutoArchiveDueAt = domain.FormatOptionalTimestamp(&due)
 	}
 	if record.Membership != nil {
 		role := record.Membership.Role
@@ -208,21 +233,37 @@ func (h *Handler) create(c *gin.Context) {
 	}
 
 	var request createRequest
-	if err := httpapi.BindJSON(c, &request); err != nil {
+	body, err := httpapi.BindJSONWithBody(c, &request)
+	if err != nil {
 		httpapi.Abort(c, err)
 		return
 	}
 
-	created, err := h.service.Create(c.Request.Context(), CreateInput{
+	if httpapi.IsNull(body, "kind") {
+		httpapi.Abort(c, domain.ErrValidation.WithField("kind", "项目类型必须为 scheduled 或 open_ended"))
+		return
+	}
+
+	input := CreateInput{
 		Name:        request.Name,
 		Description: request.Description,
 		GroupID:     request.GroupID,
 		Visibility:  request.Visibility,
 		StartDate:   request.StartDate.Time,
-		EndDate:     request.EndDate.Time,
 		Color:       request.Color,
 		CreatorID:   actor.ID,
-	})
+	}
+	if request.Kind != nil {
+		if !domain.IsProjectKind(*request.Kind) {
+			httpapi.Abort(c, domain.ErrValidation.WithField("kind", "项目类型必须为 scheduled 或 open_ended"))
+			return
+		}
+		input.Kind = *request.Kind
+	}
+	if request.EndDate != nil {
+		input.EndDate = &request.EndDate.Time
+	}
+	created, err := h.service.Create(c.Request.Context(), input)
 	if err != nil {
 		httpapi.Abort(c, err)
 		return
@@ -276,6 +317,7 @@ func (h *Handler) list(c *gin.Context) {
 		ActorID:         actor.ID,
 		GroupID:         request.GroupID,
 		Status:          request.Status,
+		Kind:            request.Kind,
 		OwnerID:         request.OwnerID,
 		Name:            request.Name,
 		IncludeArchived: includeArchived,
@@ -327,6 +369,11 @@ func (h *Handler) update(c *gin.Context) {
 		Color:           emptyToNil(request.Color),
 		ColorSet:        httpapi.HasKey(body, "color"),
 		ExpectedUpdated: request.ExpectedUpdated.Time,
+		EndDateSet:      httpapi.HasKey(body, "end_date"),
+	}
+	if httpapi.IsNull(body, "start_date") {
+		httpapi.Abort(c, domain.ErrValidation.WithField("start_date", "必须指定开始日期"))
+		return
 	}
 	if request.StartDate != nil {
 		input.StartDate = &request.StartDate.Time
@@ -335,7 +382,7 @@ func (h *Handler) update(c *gin.Context) {
 		input.EndDate = &request.EndDate.Time
 	}
 
-	updated, err := h.service.Update(c.Request.Context(), actor, input)
+	updated, err := h.service.Update(c.Request.Context(), input)
 	if err != nil {
 		httpapi.Abort(c, err)
 		return
@@ -363,7 +410,7 @@ func (h *Handler) archive(c *gin.Context) {
 		return
 	}
 
-	archived, err := h.service.Archive(c.Request.Context(), actor, ArchiveInput{
+	archived, err := h.service.Archive(c.Request.Context(), ArchiveInput{
 		ProjectID:       projectID,
 		ActorID:         actor.ID,
 		ExpectedUpdated: request.ExpectedUpdated.Time,

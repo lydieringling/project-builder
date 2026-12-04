@@ -27,10 +27,12 @@ func (a ProjectAccessAdapter) Access(
 		return tasks.ProjectView{}, domain.PermNone, err
 	}
 	return tasks.ProjectView{
-		ID:         record.ID,
-		Status:     record.Status,
-		Visibility: record.Visibility,
-		ArchivedAt: record.ArchivedAt,
+		Kind:          record.Kind,
+		ProjectMember: record.Membership != nil,
+		ID:            record.ID,
+		Status:        record.Status,
+		Visibility:    record.Visibility,
+		ArchivedAt:    record.ArchivedAt,
 	}, permission, nil
 }
 

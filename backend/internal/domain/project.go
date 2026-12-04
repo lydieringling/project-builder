@@ -11,26 +11,38 @@ const (
 	ProjectNameMaxLength        = 200
 	ProjectDescriptionMaxLength = 4000
 	ProjectColorMaxLength       = 32
+	ProjectKindScheduled        = "scheduled"
+	ProjectKindOpenEnded        = "open_ended"
+	ProjectBusinessTimezone     = "Asia/Shanghai"
+	ProjectArchiveGrace         = 168 * time.Hour
 )
+
+// UserSummary is the public identity used for project owners.
+type UserSummary struct {
+	UserID      string `json:"user_id"`
+	DisplayName string `json:"display_name"`
+	Username    string `json:"username"`
+}
 
 // Project 是项目领域实体。
 //
-// Progress 与 OverdueTaskCount 是通过查询派生的展示字段，不属于持久化状态
-// （接口契约 3.2：查询派生字段）。
+// Progress 保存有期限项目的有效进度，OverdueTaskCount 由查询派生。
 type Project struct {
 	ID          string
 	Name        string
 	Description *string
 	CreatedBy   string
 	GroupID     string
+	Kind        string
 	Status      string
 	Visibility  string
 	StartDate   time.Time
-	EndDate     time.Time
+	EndDate     *time.Time
 	Color       *string
 	ArchivedAt  *time.Time
 
 	Progress         int
+	HasTasks         bool
 	OverdueTaskCount int
 }
 
@@ -44,6 +56,25 @@ func (p Project) IsArchived() bool {
 
 // IsReadOnly 报告项目是否处于只读状态。
 func (p Project) IsReadOnly() bool { return p.IsArchived() }
+
+func (p Project) IsOverdue(businessDay time.Time) bool {
+	return p.Kind != ProjectKindOpenEnded && !p.HasTasks && !p.IsArchived() &&
+		p.EndDate != nil && IsOverdue(*p.EndDate, p.Status, businessDay)
+}
+
+func IsProjectKind(kind string) bool {
+	return kind == ProjectKindScheduled || kind == ProjectKindOpenEnded
+}
+
+func ProjectDay(now time.Time, location *time.Location) time.Time {
+	if location == nil {
+		location, _ = time.LoadLocation(ProjectBusinessTimezone)
+		if location == nil {
+			location = time.FixedZone(ProjectBusinessTimezone, 8*60*60)
+		}
+	}
+	return DayOf(now.In(location))
+}
 
 // ArchivedError 返回"归档项目只读"的统一错误。
 //
@@ -59,8 +90,9 @@ type ProjectInput struct {
 	Name        string
 	Description *string
 	GroupID     string
+	Kind        string
 	StartDate   time.Time
-	EndDate     time.Time
+	EndDate     *time.Time
 	Visibility  *string
 	Color       *string
 }
@@ -82,11 +114,6 @@ func NormalizeProjectCreate(in ProjectInput) (ProjectInput, map[string]string) {
 	} else {
 		in.GroupID = strings.TrimSpace(in.GroupID)
 	}
-
-	// 需求文档 5.3：开始日期不能晚于结束日期。
-	// 该错误必须保留为 invalid_date_range（400），不能并入 422 字段集合。
-	dateErr := ValidateDateRange(in.StartDate, in.EndDate)
-	MergeErrorFields(dateErr, fields)
 
 	in.Description = normalizeOptionalText(in.Description, ProjectDescriptionMaxLength, "description", fields)
 
@@ -118,11 +145,7 @@ func NormalizeProjectCreate(in ProjectInput) (ProjectInput, map[string]string) {
 	return in, nil
 }
 
-// ProjectDateRangeError 返回 ProjectInput 中潜在的日期区间错误。
-//
-// 单独暴露的原因：NormalizeProjectCreate 只返回 fields 映射，会丢失错误码。
-// 调用方需要据此把"日期区间倒置"映射为契约规定的 400 invalid_date_range，
-// 而不是笼统的 422。判断逻辑集中在领域层，避免各调用点各写一遍。
+// ProjectDateRangeError retains the date-range error code for task write callers.
 func ProjectDateRangeError(start, end time.Time) *Error {
 	var err *Error
 	if AsErrorAs(ValidateDateRange(start, end), &err) && err.Code == CodeInvalidDateRange {
@@ -205,8 +228,23 @@ func NormalizeProjectUpdate(in ProjectUpdateInput) (ProjectUpdateInput, map[stri
 //
 // 必须用"合并后的最终值"校验：只改 end_date 时，若拿请求体里的 start_date（为空）
 // 去比较就会漏掉冲突。
-func ValidateProjectDateRange(start, end time.Time) error {
-	return ValidateDateRange(start, end)
+func ValidateProjectDateRange(kind string, start time.Time, end *time.Time) error {
+	if !IsProjectKind(kind) {
+		return ErrValidation.WithField("kind", "项目类型必须为 scheduled 或 open_ended")
+	}
+	if kind == ProjectKindOpenEnded {
+		if start.IsZero() {
+			return ErrValidation.WithField("start_date", "必须指定开始日期")
+		}
+		if end != nil {
+			return ErrValidation.WithField("end_date", "无期限项目的结束日期必须为空")
+		}
+		return nil
+	}
+	if end == nil {
+		return ErrValidation.WithField("end_date", "有期限项目必须指定结束日期")
+	}
+	return ValidateDateRange(start, *end)
 }
 
 // ProjectMember 是项目成员关系。

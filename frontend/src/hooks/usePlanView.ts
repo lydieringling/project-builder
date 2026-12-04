@@ -16,6 +16,7 @@ import * as React from 'react';
 import { getGroupPlan, getPersonalPlan } from '@/api/planViews';
 import { toApiError, type ApiError } from '@/api/client';
 import type { PlanProject, PlanViewPayload, PlanViewQuery } from '@/types/plan';
+import { useAuthStore } from '@/stores/auth';
 import { useReloadCompletion } from './useReloadCompletion';
 
 export interface UsePlanViewOptions {
@@ -25,6 +26,7 @@ export interface UsePlanViewOptions {
   query: PlanViewQuery;
   /** 组内计划在"还没选工作组"时传 false，避免发出没有 id 的请求 */
   enabled?: boolean;
+  loadProjectOptions?: boolean;
 }
 
 export interface UsePlanViewResult {
@@ -33,6 +35,7 @@ export interface UsePlanViewResult {
   error: ApiError | null;
   /** 项目下拉选项：来自**未按项目筛选**的那次响应 */
   projectOptions: PlanProject[];
+  projectOptionsReady: boolean;
   reload: () => void;
   reloadAsync: () => Promise<boolean>;
 }
@@ -40,8 +43,8 @@ export interface UsePlanViewResult {
 function filterOverdueProjects(payload: PlanViewPayload): PlanViewPayload {
   // 服务端已筛选任务，项目逾期数基于本次返回的任务计算。
   const projects = payload.projects.filter((project) => project.overdue_task_count > 0);
-  const progressProjects = projects.filter((project) => project.status !== 'cancelled');
-  const totalProgress = progressProjects.reduce((total, project) => total + project.progress, 0);
+  const progressProjects = projects.filter((project) => project.status !== 'cancelled' && project.progress != null);
+  const totalProgress = progressProjects.reduce((total, project) => total + (project.progress ?? 0), 0);
 
   return {
     ...payload,
@@ -49,6 +52,7 @@ function filterOverdueProjects(payload: PlanViewPayload): PlanViewPayload {
     summary: {
       ...payload.summary,
       project_count: projects.length,
+      progress_project_count: progressProjects.length,
       overall_progress: progressProjects.length ? Math.round(totalProgress / progressProjects.length) : 0,
     },
   };
@@ -58,12 +62,15 @@ export function usePlanView({
   groupId,
   query,
   enabled = true,
+  loadProjectOptions = false,
 }: UsePlanViewOptions): UsePlanViewResult {
-  const [payload, setPayload] = React.useState<PlanViewPayload | null>(null);
+  const actor = useAuthStore((state) => state.user?.id);
+  const scope = `${actor ?? ''}:${groupId ?? ''}`;
+  const [loaded, setLoaded] = React.useState<{ scope: string; payload: PlanViewPayload } | null>(null);
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<ApiError | null>(null);
   const [projectOptions, setProjectOptions] = React.useState<{
-    groupId: string | null;
+    scope: string;
     projects: PlanProject[];
   } | null>(null);
   const { token: reloadToken, reload, reloadAsync, settle } = useReloadCompletion();
@@ -83,7 +90,7 @@ export function usePlanView({
 
   React.useEffect(() => {
     if (!enabled) {
-      setPayload(null);
+      setLoaded(null);
       setError(null);
       setLoading(false);
       settle(reloadToken, false);
@@ -106,11 +113,7 @@ export function usePlanView({
         if (controller.signal.aborted || requestSeq.current !== seq) {
           return; // 已有更新的请求发出，丢弃本次结果
         }
-        setPayload(current.overdue ? filterOverdueProjects(next) : next);
-        if (!current.project_id) {
-          // 只有"未按项目筛选"的响应才能给出完整的项目选项
-          setProjectOptions({ groupId, projects: next.projects });
-        }
+        setLoaded({ scope, payload: current.overdue ? filterOverdueProjects(next) : next });
         settle(reloadToken, true);
       } catch (caught) {
         if (requestSeq.current !== seq) {
@@ -120,7 +123,7 @@ export function usePlanView({
         settle(reloadToken, false);
         if (apiError.code !== 'aborted') {
           setError(apiError);
-          setPayload(null);
+          setLoaded(null);
         }
       } finally {
         if (requestSeq.current === seq) {
@@ -131,13 +134,28 @@ export function usePlanView({
 
     return () => { controller.abort(); settle(reloadToken, false); };
     // 依赖里用 queryKey（序列化值）而不是 query 对象本身，见上方注释
-  }, [enabled, groupId, queryKey, reloadToken, settle]);
+  }, [enabled, groupId, scope, queryKey, reloadToken, settle]);
+
+  const optionsScope = `${scope}:${Boolean(query.include_archived)}`;
+  React.useEffect(() => {
+    if (!enabled || !loadProjectOptions) return;
+    const controller = new AbortController();
+    const filters: PlanViewQuery = query.include_archived ? { include_archived: true } : {};
+    setProjectOptions(null);
+    const request = groupId === null ? getPersonalPlan(filters, controller.signal) : getGroupPlan(groupId, filters, controller.signal);
+    void request.then((response) => {
+      if (!controller.signal.aborted) setProjectOptions({ scope: optionsScope, projects: response.projects });
+    }).catch(() => undefined);
+    return () => controller.abort();
+  }, [enabled, loadProjectOptions, groupId, optionsScope, query.include_archived, reloadToken]);
+
 
   return {
-    payload,
+    payload: enabled && loaded?.scope === scope ? loaded.payload : null,
     loading,
     error,
-    projectOptions: projectOptions?.groupId === groupId ? projectOptions.projects : [],
+    projectOptions: projectOptions?.scope === optionsScope ? projectOptions.projects : [],
+    projectOptionsReady: projectOptions?.scope === optionsScope,
     reload,
     reloadAsync,
   };

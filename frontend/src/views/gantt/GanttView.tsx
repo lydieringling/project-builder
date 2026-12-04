@@ -29,8 +29,10 @@ import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
 import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
 import RefreshIcon from '@mui/icons-material/Refresh';
+import RestartAltIcon from '@mui/icons-material/RestartAlt';
 import { useNavigate, useSearchParams } from 'react-router';
 import PageContainer from '@/components/common/PageContainer';
+import { projectStatusMeta } from '@/components/project/projectMeta';
 import { filterItemSx, filterRowSx } from '@/components/common/filterLayout';
 import GanttChart from '@/components/gantt/GanttChart';
 import GanttEditDialog from '@/components/gantt/GanttEditDialog';
@@ -50,7 +52,9 @@ import { usePlanView } from '@/hooks/usePlanView';
 import { useProjectGantt } from '@/hooks/useProjectGantt';
 import { useProjectOptions } from '@/hooks/useProjectOptions';
 import { useAuthStore } from '@/stores/auth';
-import { useUiStore } from '@/stores/ui';
+import { usePageFilters, type FilterSearch } from '@/hooks/usePageFilters';
+import { useProjectNameFilter } from '@/hooks/useProjectNameFilter';
+import { filterId, filterParam } from '@/utils/topFilterStorage';
 import type { PlanViewQuery } from '@/types/plan';
 import { todayIn } from '@/utils/datetime';
 
@@ -58,6 +62,25 @@ type GanttViewMode = 'projects' | 'members';
 
 const GANTT_PLAN_QUERY: PlanViewQuery = {};
 const SCALE_VALUES: GanttScale[] = ['day', 'week', 'month'];
+
+const projectDefaults = { projectId: '', projectName: '' };
+const groupDefaults = { groupId: '' };
+const memberDefaults = { memberId: '' };
+const projectSearch: FilterSearch<typeof projectDefaults> = {
+  keys: ['projectId', 'project_id', 'projectName', 'project_name'],
+  read: (params, base) => ({
+    projectId: filterId(filterParam(params, 'projectId', 'project_id')) ?? base.projectId,
+    projectName: filterParam(params, 'projectName', 'project_name')?.trim() ?? base.projectName,
+  }),
+};
+const groupSearch: FilterSearch<typeof groupDefaults> = {
+  keys: ['groupId', 'group_id'],
+  read: (params, base) => ({ groupId: filterId(filterParam(params, 'groupId', 'group_id')) ?? base.groupId }),
+};
+const memberSearch: FilterSearch<typeof memberDefaults> = {
+  keys: ['memberId', 'member_id'],
+  read: (params, base) => ({ memberId: filterId(filterParam(params, 'memberId', 'member_id')) ?? base.memberId }),
+};
 
 function parseScale(value: string | null): GanttScale {
   return SCALE_VALUES.includes(value as GanttScale) ? (value as GanttScale) : 'week';
@@ -67,22 +90,16 @@ export default function GanttView() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const userTimeZone = useAuthStore((state) => state.user?.timezone);
-  const currentGroupId = useUiStore((state) => state.currentGroupId);
-  const setCurrentGroupId = useUiStore((state) => state.setCurrentGroupId);
   const { handle } = useApiError();
   const interactionBusy = React.useRef(false);
 
   const view: GanttViewMode = searchParams.get('view') === 'members' ? 'members' : 'projects';
   const scale = parseScale(searchParams.get('scale'));
-  const projectParam = searchParams.get('projectId') ?? '';
-  const projectNameParam = searchParams.get('projectName') ?? '';
-  const groupParam = searchParams.get('groupId') ?? '';
-  const memberParam = searchParams.get('memberId') ?? '';
+  const projectFilter = usePageFilters('gantt/projects', projectDefaults, projectSearch);
+  const groupFilter = usePageFilters('gantt/members/group', groupDefaults, groupSearch);
+  const { projectId: projectParam, projectName: projectNameParam } = projectFilter.value;
   const taskId = searchParams.get('taskId');
 
-  /** 服务端名称匹配；输入暂停 500ms 后应用，失焦/回车可立即应用。 */
-  const [projectNameDraft, setProjectNameDraft] = React.useState(projectNameParam);
-  const [projectNameComposing, setProjectNameComposing] = React.useState(false);
   const [collapsedIds, setCollapsedIds] = React.useState<Set<string>>(() => new Set());
 
   const patchParams = React.useCallback(
@@ -106,52 +123,33 @@ export default function GanttView() {
     loading: projectsLoading,
     error: projectsError,
     reload: reloadProjects,
-  } = useProjectOptions(view === 'projects', projectNameParam);
+  } = useProjectOptions(view === 'projects', projectNameParam, projectParam);
 
-  // URL 是名称筛选的权威值；切换视图也丢弃尚未应用的输入与输入法状态。
-  React.useEffect(() => {
-    setProjectNameDraft(projectNameParam);
-    setProjectNameComposing(false);
-  }, [projectNameParam, view]);
   const {
     options: groupOptions,
     loading: groupsLoading,
+    ready: groupsReady,
     error: groupsError,
     reload: reloadGroups,
-  } = useGroupOptions(view === 'members');
+  } = useGroupOptions(view === 'members', true);
 
-  const effectiveProjectId = React.useMemo(() => {
-    if (projectParam && projectOptions.some((project) => project.id === projectParam)) {
-      return projectParam;
-    }
-    return projectOptions[0]?.id ?? '';
-  }, [projectParam, projectOptions]);
-
-  const effectiveGroupId = React.useMemo(() => {
-    if (groupParam && groupOptions.some((group) => group.id === groupParam)) {
-      return groupParam;
-    }
-    if (currentGroupId && groupOptions.some((group) => group.id === currentGroupId)) {
-      return currentGroupId;
-    }
-    return groupOptions[0]?.id ?? '';
-  }, [groupParam, groupOptions, currentGroupId]);
-
-  // 首次进入时把默认项目/工作组写进 URL，刷新与分享才能复现同一张图
-  React.useEffect(() => {
-    if (view !== 'projects' || projectsLoading || !effectiveProjectId || projectParam === effectiveProjectId) {
-      return;
-    }
-    patchParams({ projectId: effectiveProjectId }, true);
-  }, [view, projectsLoading, effectiveProjectId, projectParam, patchParams]);
+  const defaultGroupId = groupOptions[0]?.id ?? '';
+  const effectiveProjectId = projectsLoading || projectsError ? ''
+    : projectOptions.some((project) => project.id === projectParam) ? projectParam : projectOptions[0]?.id ?? '';
+  const effectiveGroupId = !groupsReady || groupsLoading || groupsError ? ''
+    : groupOptions.some((group) => group.id === groupFilter.value.groupId) ? groupFilter.value.groupId : defaultGroupId;
+  const memberFilter = usePageFilters('gantt/members', memberDefaults, memberSearch, effectiveGroupId);
 
   React.useEffect(() => {
-    if (view !== 'members' || groupsLoading || !effectiveGroupId || groupParam === effectiveGroupId) {
-      return;
+    if (view === 'projects' && projectParam && !projectsLoading && !projectsError && projectParam !== effectiveProjectId) {
+      projectFilter.update((previous) => ({ ...previous, projectId: '' }));
     }
-    setCurrentGroupId(effectiveGroupId);
-    patchParams({ groupId: effectiveGroupId }, true);
-  }, [view, groupsLoading, effectiveGroupId, groupParam, patchParams, setCurrentGroupId]);
+  }, [view, projectParam, projectsLoading, projectsError, effectiveProjectId, projectFilter]);
+
+  React.useEffect(() => {
+    if (view === 'members' && groupsReady && !groupsLoading && !groupsError && groupFilter.value.groupId &&
+        groupFilter.value.groupId !== effectiveGroupId) groupFilter.update(groupDefaults);
+  }, [view, groupsReady, groupsLoading, groupsError, effectiveGroupId, groupFilter]);
 
   const {
     payload: projectPayload,
@@ -178,22 +176,11 @@ export default function GanttView() {
     [planPayload],
   );
 
-  // URL 里的成员已不在当前组时清掉，避免页面看起来"没有任务"。
-  // 注意必须等 `planPayload` 到达后再判断：首帧 `planLoading` 还是 false、
-  // `memberOptions` 也为空，如果这时就清，会把 URL 里刚带进来的 memberId 误删。
+  const memberParam = memberOptions.some((member) => member.id === memberFilter.value.memberId)
+    ? memberFilter.value.memberId : '';
   React.useEffect(() => {
-    if (
-      view !== 'members' ||
-      !memberParam ||
-      planLoading ||
-      !planPayload ||
-      memberOptions.length === 0 ||
-      memberOptions.some((member) => member.id === memberParam)
-    ) {
-      return;
-    }
-    patchParams({ memberId: null }, true);
-  }, [view, memberParam, planLoading, planPayload, memberOptions, patchParams]);
+    if (planPayload && !planLoading && memberFilter.value.memberId && !memberParam) memberFilter.update(memberDefaults);
+  }, [planPayload, planLoading, memberParam, memberFilter]);
 
   const rows = React.useMemo(() => {
     if (view === 'projects') {
@@ -240,14 +227,6 @@ export default function GanttView() {
     [patchParams],
   );
 
-  const applyProjectName = React.useCallback(() => {
-    if (view !== 'projects' || projectNameComposing || interactionBusy.current) return;
-    const name = projectNameDraft.trim();
-    if (name === projectNameParam) return;
-    // 名称变化后让 effectiveProjectId 重新命中结果集；当前项目若仍在结果里会保留
-    patchParams({ projectName: name || null, taskId: null }, true);
-  }, [view, projectNameDraft, projectNameParam, projectNameComposing, patchParams]);
-
   const summary = view === 'projects' ? projectPayload?.summary : planPayload?.summary;
   const loading = view === 'projects' ? projectLoading : planLoading;
   const dataError = view === 'projects' ? projectError : planError;
@@ -261,11 +240,29 @@ export default function GanttView() {
   React.useEffect(() => { if (taskId && edit.enabled && !edit.busy) edit.lock(); }, [taskId, edit.enabled, edit.busy, edit.lock]);
   const openTaskFromChart = (id: string) => { if (!edit.busy) { edit.lock(); openTask(id); } };
 
-  React.useEffect(() => {
-    if (view !== 'projects' || edit.busy || projectNameComposing || projectNameDraft.trim() === projectNameParam) return;
-    const timer = window.setTimeout(applyProjectName, 500);
-    return () => window.clearTimeout(timer);
-  }, [view, edit.busy, projectNameComposing, projectNameDraft, projectNameParam, applyProjectName]);
+  const nameInput = useProjectNameFilter(
+    projectNameParam, `${projectFilter.identity}:${view}`,
+    (projectName) => {
+      if (interactionBusy.current) return;
+      projectFilter.update((previous) => ({ ...previous, projectName }));
+      patchParams({ projectName, project_name: null, taskId: null }, true);
+    },
+    view !== 'projects' || edit.busy,
+  );
+
+  function resetFilters() {
+    if (edit.busy) return;
+    edit.lock();
+    if (view === 'projects') {
+      projectFilter.reset();
+      nameInput.reset();
+      reloadProjects();
+    } else {
+      groupFilter.reset({ replaceUrl: false });
+      memberFilter.reset({ additionalScope: defaultGroupId, extraSearchKeys: groupSearch.keys });
+      reloadGroups();
+    }
+  }
 
   React.useEffect(() => {
     if (dataError) {
@@ -309,6 +306,8 @@ export default function GanttView() {
       title="进度视图"
       breadcrumbs={[{ title: '工作台', path: '/projects' }, { title: '进度视图' }]}
       actions={
+        <Stack direction="row" spacing={1}>
+        <Button variant="outlined" startIcon={<RestartAltIcon />} onMouseDown={(event) => event.preventDefault()} onClick={resetFilters} disabled={edit.busy}>重置</Button>
         <Button
           variant="outlined"
           startIcon={<RefreshIcon />}
@@ -317,17 +316,11 @@ export default function GanttView() {
         >
           刷新
         </Button>
+        </Stack>
       }
     >
       <Stack spacing={2}>
         <Box
-          component="form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (view === 'projects') {
-              applyProjectName();
-            }
-          }}
           sx={{ pb: 2, borderBottom: 1, borderColor: 'divider' }}
         >
           <Box component="fieldset" disabled={edit.busy} sx={{ border: 0, p: 0, m: 0, minWidth: 0 }}>
@@ -335,7 +328,7 @@ export default function GanttView() {
             <Tabs
               value={view}
               onChange={(_event, next: GanttViewMode) =>
-                patchParams({ view: next === 'members' ? 'members' : null, memberId: null, taskId: null })
+                patchParams({ view: next === 'members' ? 'members' : null, taskId: null })
               }
               aria-label="甘特图类型"
             >
@@ -347,28 +340,15 @@ export default function GanttView() {
               {view === 'projects' ? (
                 <>
                   <TextField
-                    size="small"
-                    label="项目名称"
-                    disabled={edit.busy}
-                    placeholder="输入后自动筛选"
-                    value={projectNameDraft}
-                    onChange={(event) => setProjectNameDraft(event.target.value)}
-                    onBlur={applyProjectName}
-                    onCompositionStart={() => setProjectNameComposing(true)}
-                    onCompositionEnd={() => setProjectNameComposing(false)}
-                    onKeyDown={(event) => {
-                      if (event.key !== 'Enter') return;
-                      event.preventDefault();
-                      if (!event.nativeEvent.isComposing) applyProjectName();
-                    }}
-                    sx={filterItemSx(200, 380)}
-                  />
-                  <TextField
                     select
                     size="small"
                     label="项目"
                     value={effectiveProjectId}
-                    onChange={(event) => patchParams({ projectId: event.target.value, taskId: null })}
+                    onChange={(event) => {
+                      const projectId = event.target.value;
+                      projectFilter.update((previous) => ({ ...previous, projectId }));
+                      patchParams({ projectId, project_id: null, taskId: null });
+                    }}
                     disabled={edit.busy || projectsLoading || projectOptions.length === 0}
                     sx={filterItemSx(220, 360)}
                     slotProps={{
@@ -387,6 +367,18 @@ export default function GanttView() {
                       </MenuItem>
                     ))}
                   </TextField>
+                  <TextField
+                    size="small"
+                    label="项目名称"
+                    disabled={edit.busy}
+                    placeholder="输入后自动筛选"
+                    value={nameInput.value}
+                    onChange={(event) => nameInput.change(event.target.value)}
+                    onBlur={nameInput.onBlur}
+                    onKeyDown={nameInput.onKeyDown}
+                    slotProps={{ htmlInput: { onCompositionStart: nameInput.onCompositionStart, onCompositionEnd: nameInput.onCompositionEnd } }}
+                    sx={filterItemSx(200, 380)}
+                  />
                 </>
               ) : (
                 <>
@@ -397,8 +389,8 @@ export default function GanttView() {
                     value={effectiveGroupId}
                     onChange={(event) => {
                       const nextGroupId = event.target.value;
-                      setCurrentGroupId(nextGroupId || null);
-                      patchParams({ groupId: nextGroupId, memberId: null, taskId: null });
+                      groupFilter.update({ groupId: nextGroupId });
+                      patchParams({ groupId: nextGroupId, group_id: null, memberId: null, member_id: null, taskId: null });
                     }}
                     disabled={edit.busy || groupsLoading || groupOptions.length === 0}
                     sx={filterItemSx(180, 300)}
@@ -424,7 +416,11 @@ export default function GanttView() {
                     size="small"
                     label="成员"
                     value={memberParam}
-                    onChange={(event) => patchParams({ memberId: event.target.value || null, taskId: null })}
+                    onChange={(event) => {
+                      const memberId = event.target.value;
+                      memberFilter.update({ memberId });
+                      patchParams({ memberId, member_id: null, taskId: null });
+                    }}
                     disabled={edit.busy || planLoading || memberOptions.length === 0}
                     sx={filterItemSx(160, 260)}
                     slotProps={{
@@ -527,15 +523,19 @@ export default function GanttView() {
 
         <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) max-content', gap: 2, alignItems: 'start' }}>
           <Stack direction="row" sx={{ minWidth: 0, flexWrap: 'wrap', alignItems: 'center', gap: 1, '& .MuiChip-root': { maxWidth: '100%' } }}>
+            {view === 'projects' && projectPayload?.project.kind === 'scheduled' && (
+              <Chip size="small" label={`项目${projectStatusMeta(projectPayload.project.status).label}`} variant="outlined" />
+            )}
+            {view === 'projects' && projectPayload?.project.is_overdue && <Chip size="small" label="项目逾期" color="error" />}
             <Chip size="small" label={`任务 ${summary?.task_count ?? 0}`} />
             <Chip size="small" label={`进行中 ${summary?.in_progress_task_count ?? 0}`} color="primary" variant="outlined" />
             <Chip
               size="small"
-              label={`逾期 ${summary?.overdue_task_count ?? 0}`}
+              label={`逾期任务 ${summary?.overdue_task_count ?? 0}`}
               color={(summary?.overdue_task_count ?? 0) > 0 ? 'error' : 'default'}
               variant="outlined"
             />
-            <Chip size="small" label={`总体进度 ${summary?.overall_progress ?? 0}%`} />
+            <Chip size="small" label={summary && (summary.progress_project_count ?? summary.project_count) > 0 ? `总体进度 ${summary.overall_progress}%` : '总体进度不适用'} />
             <Typography variant="caption" color="text.secondary" sx={{ ml: 1 }}>
               灰=未开始　蓝=进行中　绿=已完成　红框=逾期　◆=里程碑
             </Typography>
@@ -553,6 +553,7 @@ export default function GanttView() {
         <GanttChart
           edit={edit}
           rows={visibleRows}
+          timelineRows={rows}
           scale={scale}
           labelHeader={view === 'projects' ? '项目 / 任务' : '成员 / 任务'}
           today={today}

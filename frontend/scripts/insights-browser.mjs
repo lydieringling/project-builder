@@ -83,8 +83,9 @@ try {
   await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});await pause(200);
   check(await evaluate('(()=>{const a=[...document.querySelectorAll("a[href]")].find(e=>e.getAttribute("href").startsWith("/statistics/overview") && e.getClientRects().length && e.textContent.includes("数据概览"));if(!a)return false;a.click();return true})()'),'overview sidebar link');
   await wait('location.pathname === "/statistics/overview"');
-  check(await evaluate('new URLSearchParams(location.search).get("scope")==="self" && new URLSearchParams(location.search).get("bucket")==="week"'),'sibling navigation preserves filters');
+  check(await evaluate('!new URLSearchParams(location.search).has("scope") && !new URLSearchParams(location.search).has("bucket")'),'sidebar leaves sibling filter caches independent');
   await evaluate('history.back()');await wait('location.pathname === "/statistics/reports"');checks++;
+  check(await evaluate('new URLSearchParams(location.search).get("scope")==="self" && new URLSearchParams(location.search).get("bucket")==="week"'),'history restores the explicit report scope and bucket');
   await send('Page.reload');await wait('document.querySelectorAll(".report-sheet").length===4');checks++;
   check(errors.length===0,'no runtime errors: '+errors.join(','));
   writeFileSync(join(out,'browser-v2.json'),JSON.stringify({checks,errors},null,2));console.log(JSON.stringify({checks,errors}));

@@ -67,7 +67,7 @@ export default function DashboardSidebarPageItem({
   let nestedNavigationCollapseSx: SxProps<Theme> = { display: 'none' };
   if (mini && fullyCollapsed) {
     nestedNavigationCollapseSx = {
-      fontSize: 18,
+      fontSize: 16,
       position: 'absolute',
       top: '41.5%',
       right: '2px',
@@ -76,7 +76,7 @@ export default function DashboardSidebarPageItem({
   } else if (!mini && fullyExpanded) {
     nestedNavigationCollapseSx = (theme: Theme) => ({
       ml: 0.5,
-      fontSize: 20,
+      fontSize: 18,
       transform: `rotate(${expanded ? 0 : -90}deg)`,
       transition: theme.transitions.create('transform', {
         easing: theme.transitions.easing.sharp,

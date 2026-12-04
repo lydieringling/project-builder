@@ -15,7 +15,15 @@ export type ProjectStatus =
 
 export type ProjectVisibility = 'private' | 'group_readonly' | 'group_editable';
 
+export type ProjectKind = 'scheduled' | 'open_ended';
+
 export type ProjectMemberRole = 'owner' | 'member';
+
+export interface ProjectOwner {
+  readonly user_id: string;
+  readonly display_name: string;
+  readonly username: string;
+}
 
 export interface Project {
   readonly has_tasks: boolean;
@@ -32,13 +40,24 @@ export interface Project {
   readonly visibility: ProjectVisibility;
   /** `YYYY-MM-DD` 自然日，**不要用 `Date` 对象** */
   readonly start_date: string;
-  readonly end_date: string;
+  readonly kind: ProjectKind;
+  readonly end_date: string | null;
   /** ≤32，自由文本（如 `#336699`） */
   readonly color: string | null;
   /** 非空即视为归档（与 `status` 一起判定） */
   readonly archived_at: string | null;
-  /** 派生：有效任务进度简单平均 */
-  readonly progress: number;
+  /** 有期限项目的有效进度，无期限项目为 null。 */
+  readonly progress: number | null;
+  readonly owner: ProjectOwner | null;
+  readonly is_overdue: boolean;
+  readonly can_upload_attachment: boolean;
+  readonly can_create_task: boolean;
+  readonly completed_at: string | null;
+  readonly auto_archive_due_at: string | null;
+  readonly auto_archive_enabled: boolean;
+  readonly auto_archive_exempt_at: string | null;
+  readonly archive_source: 'manual' | 'automatic' | null;
+  readonly pre_archive_status: ProjectStatus | null;
   /** 派生：按请求者时区算"今天" */
   readonly overdue_task_count: number;
   /** 派生：非成员为 null */
@@ -51,9 +70,10 @@ export interface CreateProjectBody {
   /** 1–200 */
   name: string;
   group_id: string;
-  /** 契约未规定省略行为，建议恒传 */
+  /** 无期限项目必填。 */
   start_date?: string;
-  end_date?: string;
+  kind?: ProjectKind;
+  end_date?: string | null;
   description?: string | null;
   /** 默认 private */
   visibility?: ProjectVisibility;
@@ -68,7 +88,7 @@ export interface UpdateProjectBody {
   status?: ProjectStatus;
   visibility?: ProjectVisibility;
   start_date?: string;
-  end_date?: string;
+  end_date?: string | null;
   /** 空串表示清空 */
   color?: string | null;
   readonly expected_updated_at: string;
@@ -81,6 +101,7 @@ export interface ArchiveProjectBody {
 export interface ProjectQueryBody {
   group_id?: string;
   status?: ProjectStatus;
+  kind?: ProjectKind;
   owner_id?: string;
   /** 包含匹配，大小写不敏感 */
   name?: string;
@@ -91,6 +112,7 @@ export interface ProjectQueryBody {
   sort?:
     | 'name'
     | 'status'
+    | 'kind'
     | 'visibility'
     | 'start_date'
     | 'end_date'

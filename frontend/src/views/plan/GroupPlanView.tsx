@@ -21,37 +21,54 @@ import Stack from '@mui/material/Stack';
 import TextField from '@mui/material/TextField';
 import { Link as RouterLink, useNavigate, useSearchParams } from 'react-router';
 import PageContainer from '@/components/common/PageContainer';
-import PlanFilters, { usePlanFilters } from '@/components/plan/PlanFilters';
+import PlanFilters, { planSearch, usePlanFilters } from '@/components/plan/PlanFilters';
 import PlanSummaryTiles from '@/components/plan/PlanSummaryTiles';
 import PlanTable from '@/components/plan/PlanTable';
 import PlanTableSection from '@/components/plan/PlanTableSection';
-import { buildPlanRows } from '@/components/plan/planRows';
 import TaskDetailDrawer from '@/components/task/TaskDetailDrawer';
 import { describeApiError } from '@/hooks/useApiError';
 import { useGroupOptions } from '@/hooks/useGroupOptions';
 import { usePlanView } from '@/hooks/usePlanView';
 import { useAuthStore } from '@/stores/auth';
-import { useUiStore } from '@/stores/ui';
+import { usePageFilters, type FilterSearch } from '@/hooks/usePageFilters';
+import { filterId, filterParam } from '@/utils/topFilterStorage';
+
+const defaultGroup = { groupId: '' };
+const groupSearch: FilterSearch<typeof defaultGroup> = {
+  keys: ['group_id', 'groupId'],
+  read: (params, base) => ({ groupId: filterId(filterParam(params, 'group_id', 'groupId')) ?? base.groupId }),
+};
 
 export default function GroupPlanView() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const currentUserId = useAuthStore((state) => state.user?.id ?? null);
   const userTimeZone = useAuthStore((state) => state.user?.timezone);
-  const currentGroupId = useUiStore((state) => state.currentGroupId);
-  const setCurrentGroupId = useUiStore((state) => state.setCurrentGroupId);
+  const groups = useGroupOptions(true, true);
+  const groupFilter = usePageFilters('plans/group-selection', defaultGroup, groupSearch);
+  const groupOptions = groups.options;
+  const defaultGroupId = groupOptions[0]?.id ?? '';
+  const currentGroupId = groupOptions.some(({ id }) => id === groupFilter.value.groupId)
+    ? groupFilter.value.groupId : defaultGroupId;
 
-  const { options: groupOptions, loading: groupsLoading } = useGroupOptions();
+  React.useEffect(() => {
+    if (groups.ready && groupFilter.value.groupId && groupFilter.value.groupId !== currentGroupId) {
+      groupFilter.update(defaultGroup);
+    }
+  }, [groups.ready, groupFilter, currentGroupId]);
 
-  const { form, query, updateFilters, resetFilters, dateResetKey } = usePlanFilters(currentUserId);
+  const { form, query, updateFilters, resetFilters, clearProject, dateResetKey } = usePlanFilters(currentUserId, 'group', currentGroupId);
 
-  const { payload, loading, error, projectOptions, reload } = usePlanView({
-    groupId: currentGroupId,
+  const { payload, loading, error, projectOptions, projectOptionsReady, reload } = usePlanView({
+    groupId: currentGroupId || null,
     query,
-    enabled: currentGroupId !== null,
+    loadProjectOptions: true,
+    enabled: Boolean(currentGroupId),
   });
 
-  const rows = React.useMemo(() => buildPlanRows(payload), [payload]);
+  React.useEffect(() => {
+    if (query.project_id && projectOptionsReady && !projectOptions.some(({ id }) => id === query.project_id)) clearProject();
+  }, [query.project_id, projectOptionsReady, projectOptions, clearProject]);
 
   const taskId = currentGroupId ? searchParams.get('taskId') : null;
   const openTask = React.useCallback(
@@ -80,11 +97,12 @@ export default function GroupPlanView() {
       label="工作组"
       value={currentGroupId ?? ''}
       onChange={(event) => {
-        setCurrentGroupId(event.target.value || null);
-        // 换组等于换数据集：清掉已应用的筛选，避免上一组的筛选条件把人筛没了
-        resetFilters();
+        groupFilter.update({ groupId: event.target.value });
+        const next = new URLSearchParams(searchParams);
+        for (const name of [...groupSearch.keys, ...planSearch.keys, 'taskId']) next.delete(name);
+        if (next.toString() !== searchParams.toString()) setSearchParams(next, { replace: true });
       }}
-      disabled={groupsLoading}
+      disabled={!groups.ready || groups.loading}
       // 宽度交给 PlanFilters 的容器决定（可伸缩），这里撑满即可
       fullWidth
       // 与筛选区里的其它下拉保持同一套观感：标签常驻凹槽、空值也显示占位文案
@@ -99,7 +117,7 @@ export default function GroupPlanView() {
         },
       }}
     >
-      <MenuItem value="">（请选择工作组）</MenuItem>
+      {!groupOptions.length && <MenuItem value="">（请选择工作组）</MenuItem>}
       {groupOptions.map((group) => (
         <MenuItem key={group.id} value={group.id}>
           {group.name}
@@ -108,7 +126,7 @@ export default function GroupPlanView() {
     </TextField>
   );
 
-  const noGroup = currentGroupId === null;
+  const noGroup = !currentGroupId;
 
   return (
     <PageContainer
@@ -120,7 +138,10 @@ export default function GroupPlanView() {
       ]}
       actions={
         <>
-          <Button variant="contained" startIcon={<RestartAltIcon />} onClick={resetFilters}>
+          <Button variant="contained" startIcon={<RestartAltIcon />} onClick={() => {
+            groupFilter.reset({ replaceUrl: false });
+            resetFilters({ additionalScope: defaultGroupId, extraSearchKeys: groupSearch.keys });
+          }}>
             重置
           </Button>
           <Button
@@ -135,6 +156,13 @@ export default function GroupPlanView() {
       }
     >
       <Stack spacing={2}>
+        <PlanSummaryTiles summary={payload?.summary} />
+
+        <Stack component="nav" aria-label="计划统计" direction="row" sx={{ justifyContent: 'flex-end', flexWrap: 'wrap', gap: 1 }}>
+          <Button component={RouterLink} to={currentGroupId ? `/statistics/overview?groupId=${currentGroupId}` : '/statistics/overview'}>查看数据概览</Button>
+          <Button component={RouterLink} to={currentGroupId ? `/statistics/reports?groupId=${currentGroupId}` : '/statistics/reports'}>生成本周汇报</Button>
+        </Stack>
+
         <PlanFilters
           value={form}
           onChange={updateFilters}
@@ -162,21 +190,18 @@ export default function GroupPlanView() {
           </Alert>
         ) : null}
 
-        <Button component={RouterLink} to={currentGroupId ? `/statistics/overview?groupId=${currentGroupId}` : '/statistics/overview'} sx={{ alignSelf: 'flex-end' }}>查看数据概览</Button>
-        <Button component={RouterLink} to={currentGroupId ? `/statistics/reports?groupId=${currentGroupId}` : '/statistics/reports'} sx={{ alignSelf: 'flex-end' }}>生成本周汇报</Button>
-        <PlanSummaryTiles summary={payload?.summary} />
-
         <Divider />
 
         <PlanTableSection>
           <PlanTable
-            rows={rows}
+            key={`${currentUserId}:${currentGroupId}`}
+            payload={payload}
             loading={loading}
             timeZone={userTimeZone}
             activeTaskId={taskId}
             onOpenTask={openTask}
             onOpenProject={(projectId) => navigate(`/projects/${projectId}`)}
-            emptyHint={query.overdue && !noGroup
+            emptyHint={error ? '组内计划暂不可用。' : query.overdue && !noGroup
               ? '当前筛选下没有逾期任务。'
               : '这个工作组里还没有共享出来的项目或任务。'}
           />

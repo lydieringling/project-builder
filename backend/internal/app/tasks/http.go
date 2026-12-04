@@ -148,20 +148,21 @@ type changeMemberRoleRequest struct {
 
 // taskResponse 是任务对外表示（接口契约 3.3）。
 type taskResponse struct {
-	HasChildren bool    `json:"has_children"`
-	ID          string  `json:"id"`
-	ProjectID   string  `json:"project_id"`
-	ParentID    *string `json:"parent_id"`
-	CreatedBy   string  `json:"created_by"`
-	Name        string  `json:"name"`
-	Description *string `json:"description"`
-	Status      string  `json:"status"`
-	Progress    int     `json:"progress"`
-	Priority    int     `json:"priority"`
-	StartDate   string  `json:"start_date"`
-	EndDate     string  `json:"end_date"`
-	IsMilestone bool    `json:"is_milestone"`
-	IsShared    bool    `json:"is_shared"`
+	CanUploadAttachment bool    `json:"can_upload_attachment"`
+	HasChildren         bool    `json:"has_children"`
+	ID                  string  `json:"id"`
+	ProjectID           string  `json:"project_id"`
+	ParentID            *string `json:"parent_id"`
+	CreatedBy           string  `json:"created_by"`
+	Name                string  `json:"name"`
+	Description         *string `json:"description"`
+	Status              string  `json:"status"`
+	Progress            int     `json:"progress"`
+	Priority            int     `json:"priority"`
+	StartDate           string  `json:"start_date"`
+	EndDate             string  `json:"end_date"`
+	IsMilestone         bool    `json:"is_milestone"`
+	IsShared            bool    `json:"is_shared"`
 
 	// IsOverdue 是派生展示字段，不持久化（需求文档 5.4）。
 	IsOverdue bool `json:"is_overdue"`
@@ -205,24 +206,25 @@ func newTaskResponse(record TaskRecord, today time.Time) taskResponse {
 		deletedAt = &formatted
 	}
 	response := taskResponse{
-		HasChildren: record.HasChildren,
-		ID:          record.ID,
-		ProjectID:   record.ProjectID,
-		ParentID:    record.ParentID,
-		CreatedBy:   record.CreatedBy,
-		Name:        record.Name,
-		Description: record.Description,
-		Status:      record.Status,
-		Progress:    record.Progress,
-		Priority:    record.Priority,
-		StartDate:   domain.FormatDate(record.StartDate),
-		EndDate:     domain.FormatDate(record.EndDate),
-		IsMilestone: record.IsMilestone,
-		IsShared:    record.IsShared,
-		IsOverdue:   domain.IsOverdue(record.EndDate, record.Status, today),
-		DeletedAt:   deletedAt,
-		UpdatedBy:   record.UpdatedBy,
-		UpdatedAt:   domain.FormatTimestamp(record.UpdatedAt),
+		CanUploadAttachment: record.CanUploadAttachment,
+		HasChildren:         record.HasChildren,
+		ID:                  record.ID,
+		ProjectID:           record.ProjectID,
+		ParentID:            record.ParentID,
+		CreatedBy:           record.CreatedBy,
+		Name:                record.Name,
+		Description:         record.Description,
+		Status:              record.Status,
+		Progress:            record.Progress,
+		Priority:            record.Priority,
+		StartDate:           domain.FormatDate(record.StartDate),
+		EndDate:             domain.FormatDate(record.EndDate),
+		IsMilestone:         record.IsMilestone,
+		IsShared:            record.IsShared,
+		IsOverdue:           domain.IsOverdue(record.EndDate, record.Status, today),
+		DeletedAt:           deletedAt,
+		UpdatedBy:           record.UpdatedBy,
+		UpdatedAt:           domain.FormatTimestamp(record.UpdatedAt),
 	}
 	if record.Membership != nil {
 		role := record.Membership.Role

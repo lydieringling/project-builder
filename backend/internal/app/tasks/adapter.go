@@ -27,7 +27,7 @@ func (s *Service) AccessForAttachment(
 	if err != nil {
 		return TaskRecord{}, domain.PermNone, err
 	}
-	taskPermission := domain.TaskPermission(record.ToDomain(), project.ToDomain(), permission)
+	taskPermission := domain.TaskPermission(record.ToDomain(), project.ToDomain(), permission, project.ProjectMember)
 	if taskPermission == domain.PermNone {
 		return TaskRecord{}, domain.PermNone, notFound()
 	}

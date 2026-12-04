@@ -55,15 +55,18 @@ type ProjectAccess interface {
 
 // ProjectView 是任务模块所需的项目投影。
 type ProjectView struct {
-	ID         string
-	Status     string
-	Visibility string
-	ArchivedAt *time.Time
+	Kind          string
+	ProjectMember bool
+	ID            string
+	Status        string
+	Visibility    string
+	ArchivedAt    *time.Time
 }
 
 // ToDomain 转换为领域实体。
 func (v ProjectView) ToDomain() domain.Project {
 	return domain.Project{
+		Kind:       v.Kind,
 		ID:         v.ID,
 		Status:     v.Status,
 		Visibility: v.Visibility,
@@ -347,9 +350,11 @@ func (s *Service) Detail(ctx context.Context, taskID, actorID string, includeDel
 	if err != nil {
 		return TaskRecord{}, err
 	}
-	if domain.TaskPermission(record.ToDomain(), project.ToDomain(), permission) == domain.PermNone {
+	taskPermission := domain.TaskPermission(record.ToDomain(), project.ToDomain(), permission, project.ProjectMember)
+	if taskPermission == domain.PermNone {
 		return TaskRecord{}, projectNotFound()
 	}
+	record.CanUploadAttachment = record.DeletedAt == nil && domain.CanWriteAttachment(taskPermission, project.ToDomain().IsReadOnly())
 	return record, nil
 }
 
@@ -463,7 +468,7 @@ func (s *Service) Update(ctx context.Context, in UpdateInput) (TaskRecord, error
 	if err != nil {
 		return TaskRecord{}, err
 	}
-	taskPermission := domain.TaskPermission(record.ToDomain(), project.ToDomain(), permission)
+	taskPermission := domain.TaskPermission(record.ToDomain(), project.ToDomain(), permission, project.ProjectMember)
 	if taskPermission == domain.PermNone {
 		return TaskRecord{}, projectNotFound()
 	}
@@ -587,7 +592,7 @@ func (s *Service) UpdateDates(ctx context.Context, in UpdateDatesInput) (TaskRec
 	if err != nil {
 		return TaskRecord{}, err
 	}
-	taskPermission := domain.TaskPermission(record.ToDomain(), project.ToDomain(), permission)
+	taskPermission := domain.TaskPermission(record.ToDomain(), project.ToDomain(), permission, project.ProjectMember)
 	if taskPermission == domain.PermNone {
 		return TaskRecord{}, projectNotFound()
 	}
@@ -648,7 +653,7 @@ func (s *Service) Delete(ctx context.Context, in DeleteInput) (TaskRecord, error
 	if err != nil {
 		return TaskRecord{}, err
 	}
-	taskPermission := domain.TaskPermission(record.ToDomain(), project.ToDomain(), permission)
+	taskPermission := domain.TaskPermission(record.ToDomain(), project.ToDomain(), permission, project.ProjectMember)
 	if taskPermission == domain.PermNone {
 		return TaskRecord{}, projectNotFound()
 	}
@@ -700,7 +705,7 @@ func (s *Service) Copy(ctx context.Context, in CopyInput) (TaskRecord, bool, err
 	if err != nil {
 		return TaskRecord{}, false, err
 	}
-	taskPermission := domain.TaskPermission(source.ToDomain(), project.ToDomain(), permission)
+	taskPermission := domain.TaskPermission(source.ToDomain(), project.ToDomain(), permission, project.ProjectMember)
 	if taskPermission == domain.PermNone {
 		return TaskRecord{}, false, notFound()
 	}
@@ -1052,7 +1057,7 @@ func (s *Service) requireVisible(ctx context.Context, taskID, actorID string) (T
 	if err != nil {
 		return TaskRecord{}, err
 	}
-	if domain.TaskPermission(record.ToDomain(), project.ToDomain(), permission) == domain.PermNone {
+	if domain.TaskPermission(record.ToDomain(), project.ToDomain(), permission, project.ProjectMember) == domain.PermNone {
 		return TaskRecord{}, projectNotFound()
 	}
 	return record, nil
@@ -1068,7 +1073,7 @@ func (s *Service) requireManage(ctx context.Context, taskID, actorID string) (Ta
 	if err != nil {
 		return TaskRecord{}, ProjectView{}, domain.PermNone, err
 	}
-	taskPermission := domain.TaskPermission(record.ToDomain(), project.ToDomain(), permission)
+	taskPermission := domain.TaskPermission(record.ToDomain(), project.ToDomain(), permission, project.ProjectMember)
 	if taskPermission == domain.PermNone {
 		return TaskRecord{}, ProjectView{}, domain.PermNone, notFound()
 	}

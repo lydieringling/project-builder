@@ -1,20 +1,3 @@
-/**
- * 项目列表（`/projects`）——F05 §7.2 第 1 步：`useListQuery` 的第一个真实使用者。
- *
- * 这个页面要证明四件事（《F01》§5.4、《F02》§2.1）：
- * 1. **服务端分页与排序**：表格工具栏的搜索和列筛选只处理已加载的当前页，
- *    `rowCount` 取 `pagination.total`（**不是** `rows.length`），`page` 的 0/1 基换算只在
- *    `useListQuery` 里做；
- * 2. **排序白名单**：只有《A04》允许的字段可排序，其余列 `sortable: false`——
- *    让用户点不出一个必然 400 的排序；
- * 3. **跨页筛选由页面维护**：不透传 DataGrid 的 `filterModel`（后端没有该协议），
- *    筛选条件通过 `useListQuery` 的 `filters` 传下去；
- * 4. **归档项目**：默认不出现，勾选"含归档"才查得到（《A04》§端点 2）。
- *
- * 本轮**不做**新建/编辑：它们与项目详情共用同一个对象与版本协议，
- * 留给 F05 §7.2 第 2 步一起做，避免这里出现"点了没反应"的假按钮。
- */
-
 import * as React from 'react';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
@@ -28,11 +11,10 @@ import TextField from '@mui/material/TextField';
 import AddIcon from '@mui/icons-material/Add';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import RestartAltIcon from '@mui/icons-material/RestartAlt';
-import SearchIcon from '@mui/icons-material/Search';
 import VisibilityIcon from '@mui/icons-material/Visibility';
 import type { GridColDef, GridRenderCellParams } from '@mui/x-data-grid';
 import LocalDataGrid from '@/components/common/LocalDataGrid';
-import { useNavigate } from 'react-router';
+import { Link as RouterLink, useNavigate, useSearchParams } from 'react-router';
 import { createProject, queryProjects } from '@/api/projects';
 import { toApiError, type ApiError } from '@/api/client';
 import CellText from '@/components/common/CellText';
@@ -45,6 +27,7 @@ import ProjectFormDialog, {
 import StatusTag from '@/components/common/StatusTag';
 import PageContainer from '@/components/common/PageContainer';
 import {
+  PROJECT_KIND_OPTIONS,
   PROJECT_STATUS_OPTIONS,
   projectMembershipMeta,
   projectStatusMeta,
@@ -55,15 +38,27 @@ import { useGroupOptions } from '@/hooks/useGroupOptions';
 import { useListQuery } from '@/hooks/useListQuery';
 import { useNotifications } from '@/hooks/useNotifications';
 import { useAuthStore } from '@/stores/auth';
-import type { CreateProjectBody, Project, ProjectQueryBody, ProjectStatus } from '@/types/project';
+import type { CreateProjectBody, Project, ProjectKind, ProjectQueryBody, ProjectStatus } from '@/types/project';
 import { formatForDisplay, formatNaturalDate } from '@/utils/datetime';
 
 /** 页面自有的筛选状态（与 DataGrid 的 filterModel 无关） */
+import { usePageFilters, type FilterSearch } from '@/hooks/usePageFilters';
+import { useProjectNameFilter } from '@/hooks/useProjectNameFilter';
+import { filterBool, filterEnum, filterId, filterParam } from '@/utils/topFilterStorage';
+
+type ProjectListRow = Project & { sequence: number };
+const groupDefaults = { groupId: '' };
+const groupSearch: FilterSearch<typeof groupDefaults> = {
+  keys: ['group_id', 'groupId'],
+  read: (params, base) => ({ groupId: filterId(filterParam(params, 'group_id', 'groupId')) ?? base.groupId }),
+};
+
 interface ProjectFilters {
   /** 名称包含匹配（大小写不敏感），提交前 trim，空串不发送 */
   name: string;
   /** 空串 = 不按工作组筛选 */
   groupId: string;
+  kind: ProjectKind | '';
   /** 空串 = 不按状态筛选 */
   status: ProjectStatus | '';
   includeArchived: boolean;
@@ -72,8 +67,20 @@ interface ProjectFilters {
 const INITIAL_FILTERS: ProjectFilters = {
   name: '',
   groupId: '',
+  kind: '',
   status: '',
   includeArchived: false,
+};
+
+const projectSearch: FilterSearch<ProjectFilters> = {
+  keys: ['name', 'projectName', 'status', 'kind', 'include_archived', 'includeArchived'],
+  read: (params, base) => ({
+    ...base,
+    name: filterParam(params, 'name', 'projectName')?.trim() ?? base.name,
+    status: filterEnum(filterParam(params, 'status'), PROJECT_STATUS_OPTIONS.map(({ value }) => value)) ?? (params.has('status') ? '' : base.status),
+    kind: filterEnum(filterParam(params, 'kind'), PROJECT_KIND_OPTIONS.map(({ value }) => value)) ?? (params.has('kind') ? '' : base.kind),
+    includeArchived: filterBool(filterParam(params, 'include_archived', 'includeArchived')) ?? base.includeArchived,
+  }),
 };
 
 /**
@@ -83,6 +90,7 @@ const INITIAL_FILTERS: ProjectFilters = {
 const SORT_WHITELIST = [
   'name',
   'status',
+  'kind',
   'visibility',
   'start_date',
   'end_date',
@@ -92,18 +100,26 @@ const SORT_WHITELIST = [
 
 export default function ProjectListView() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const account = useAuthStore((state) => state.user?.id);
   const { handle, describe } = useApiError();
   const userTimeZone = useAuthStore((state) => state.user?.timezone);
-  const { options: groupOptions, nameById: groupNameById, loading: groupsLoading } =
+  const { options: groupOptions, nameById: groupNameById, loading: groupsLoading, ready: groupsReady, error: groupsError } =
     useGroupOptions();
 
   const { show } = useNotifications();
-  const [filters, setFilters] = React.useState<ProjectFilters>(INITIAL_FILTERS);
+  const group = usePageFilters('projects/group', groupDefaults, groupSearch);
+  const groupId = groupsReady && !groupNameById.has(group.value.groupId) ? '' : group.value.groupId;
+  const cache = usePageFilters('projects', INITIAL_FILTERS, projectSearch, groupId);
+  const filters = { ...cache.value, groupId };
+  const nameInput = useProjectNameFilter(filters.name, cache.identity, (name) => cache.update((previous) => ({ ...previous, name })));
+
+  React.useEffect(() => {
+    if (groupsReady && group.value.groupId !== groupId) group.update(groupDefaults);
+  }, [group, groupsReady, groupId]);
   const [createOpen, setCreateOpen] = React.useState(false);
   const [creating, setCreating] = React.useState(false);
   const [createError, setCreateError] = React.useState<ApiError | null>(null);
-  /** 文本框的草稿值：按"查询"或回车才生效，避免每敲一个字打一次请求 */
-  const [nameDraft, setNameDraft] = React.useState('');
 
   const {
     rows,
@@ -114,10 +130,9 @@ export default function ProjectListView() {
     onPaginationModelChange,
     sortModel,
     onSortModelChange,
-    setFilters: applyFilters,
     reload,
-  } = useListQuery<Project, ProjectFilters>({
-    query: ({ filters: active, page, pageSize, sort }) => {
+  } = useListQuery<ProjectListRow, ProjectFilters>({
+    query: async ({ filters: active, page, pageSize, sort, signal }) => {
       const body: ProjectQueryBody = {
         page,
         page_size: pageSize,
@@ -133,15 +148,21 @@ export default function ProjectListView() {
       if (active.status) {
         body.status = active.status;
       }
+      if (active.kind) body.kind = active.kind;
       if (sort) {
         // `useListQuery` 已按 SORT_WHITELIST 过滤过，这里只是把 string 收窄回契约的字面量联合
         body.sort = sort as ProjectQueryBody['sort'];
       }
-      return queryProjects(body);
+      const result = await queryProjects(body, signal);
+      return { ...result, data: result.data.map((project, index) => ({
+        ...project, sequence: (page - 1) * pageSize + index + 1,
+      })) };
+
     },
-    initialFilters: INITIAL_FILTERS,
+    activeFilters: filters,
+    enabled: Boolean(account) && (!groupId || groupsReady || Boolean(groupsError)),
     sortWhitelist: SORT_WHITELIST,
-    deps: [],
+    deps: [account],
   });
 
   // 401（会话失效）等由统一映射处理：跳登录页；其余错误在页面内用 Alert 呈现
@@ -165,7 +186,8 @@ export default function ProjectListView() {
         name: values.name,
         group_id: values.group_id,
         start_date: values.start_date,
-        end_date: values.end_date,
+        kind: values.kind,
+        end_date: values.kind === 'open_ended' ? null : values.end_date,
         visibility: values.visibility,
       };
       if (values.description.trim()) {
@@ -194,59 +216,71 @@ export default function ProjectListView() {
     [handle, navigate, show],
   );
 
-  /** 筛选变化一律走 setFilters：它会把页码重置回第 1 页 */
-  const commitFilters = React.useCallback(
-    (patch: Partial<ProjectFilters>) => {
-      const next = { ...filters, ...patch };
-      setFilters(next);
-      setNameDraft(next.name);
-      applyFilters(next);
-    },
-    [applyFilters, filters],
-  );
+  function commitFilters(patch: Partial<ProjectFilters>) {
+    cache.update((previous) => ({ ...previous, ...patch }));
+  }
 
-  const handleReset = React.useCallback(() => {
-    setFilters(INITIAL_FILTERS);
-    setNameDraft('');
-    applyFilters(INITIAL_FILTERS);
-  }, [applyFilters]);
+  function changeGroup(nextGroup: string) {
+    group.update({ groupId: nextGroup });
+    const next = new URLSearchParams(searchParams);
+    for (const key of [...groupSearch.keys, ...projectSearch.keys]) next.delete(key);
+    if (next.toString() !== searchParams.toString()) setSearchParams(next, { replace: true });
+  }
+
+  function handleReset() {
+    group.reset({ replaceUrl: false });
+    cache.reset({ additionalScope: '', extraSearchKeys: groupSearch.keys });
+    nameInput.reset();
+    onPaginationModelChange({ ...paginationModel, page: 0 });
+  }
 
   /**
    * 列宽经过一次实测调整：默认可见列的宽度之和要能放进 1440 视口的内容区
    * （侧边栏 240 + 间距），否则"最近更新 / 操作"会被挤到横向滚动之外。
    * 「开始日期」「我的角色」默认隐藏，需要时用列菜单（⋮ → 管理列）打开。
    */
-  const columns = React.useMemo<GridColDef<Project>[]>(
+  const columns = React.useMemo<GridColDef<ProjectListRow>[]>(
     () => [
+      {
+        field: 'sequence', headerName: '序号', width: 66,
+        sortable: false, filterable: false, hideable: false, disableColumnMenu: true,
+        getApplyQuickFilterFn: () => null,
+      },
       {
         field: 'name',
         headerName: '项目名称',
         flex: 1,
         minWidth: 200,
         // 名称列承担"打开详情"的入口，渲染成链接便于键盘操作
-        renderCell: (params: GridRenderCellParams<Project, string>) => (
+        renderCell: (params: GridRenderCellParams<ProjectListRow, string>) => (
           <Box
-            component="span"
-            sx={{
-              fontWeight: 500,
-              cursor: 'pointer',
-              '&:hover': { textDecoration: 'underline' },
-            }}
-            onClick={(event) => {
-              event.stopPropagation();
-              navigate(`/projects/${params.row.id}`);
-            }}
+            component={RouterLink}
+            to={`/projects/${params.row.id}`}
+            tabIndex={params.hasFocus ? 0 : -1}
+            onClick={(event) => event.stopPropagation()}
+            sx={{ fontWeight: 500, color: 'inherit', textDecoration: 'none', '&:hover': { textDecoration: 'underline' } }}
           >
             {params.value}
           </Box>
         ),
       },
       {
+        field: 'owner', headerName: '负责人', width: 135, sortable: false,
+        valueGetter: (_, row) => row.owner?.display_name ?? '未指定',
+        renderCell: ({ row, value }) => row.owner
+          ? <DataTooltip title={`${value}（${row.owner.username}）`}><CellText>{value}</CellText></DataTooltip>
+          : <CellText muted>未指定</CellText>,
+      },
+      {
+        field: 'kind', headerName: '项目类型', width: 104, type: 'singleSelect', valueOptions: PROJECT_KIND_OPTIONS,
+        renderCell: ({ formattedValue }) => <CellText>{formattedValue ?? '有期限'}</CellText>,
+      },
+      {
         field: 'status',
         valueGetter: (_value, row) => projectStatusMeta(row.status).label,
         headerName: '状态',
         width: 110,
-        renderCell: (params: GridRenderCellParams<Project>) => {
+        renderCell: (params: GridRenderCellParams<ProjectListRow>) => {
           const meta = projectStatusMeta(params.row.status);
           const tag = <StatusTag label={meta.label} tone={meta.tone} />;
           // 归档的精确时间放在 tooltip 里，避免再占一列（状态列已经显示"已归档"）
@@ -260,11 +294,16 @@ export default function ProjectListView() {
         },
       },
       {
+        field: 'is_overdue', headerName: '项目逾期', width: 102, sortable: false,
+        valueGetter: (_, row) => row.is_overdue ? '项目逾期' : '',
+        renderCell: ({ value }) => value ? <StatusTag label={value} tone="error" /> : <CellText muted>—</CellText>,
+      },
+      {
         field: 'visibility',
         valueGetter: (_value, row) => projectVisibilityMeta(row.visibility).label,
         headerName: '共享级别',
         width: 110,
-        renderCell: (params: GridRenderCellParams<Project>) => {
+        renderCell: (params: GridRenderCellParams<ProjectListRow>) => {
           const meta = projectVisibilityMeta(params.row.visibility);
           return <StatusTag label={meta.label} tone={meta.tone} variant="outlined" />;
         },
@@ -277,7 +316,7 @@ export default function ProjectListView() {
         valueGetter: (_value, row) =>
           groupNameById.get(row.group_id) ?? `${row.group_id.slice(0, 8)}…`,
         // 写了 renderCell 才会去掉 DataGrid 自动塞的原生 title（F01 §6 第 34 条）
-        renderCell: textCell<Project>(),
+        renderCell: textCell<ProjectListRow>(),
       },
       {
         field: 'start_date',
@@ -285,14 +324,14 @@ export default function ProjectListView() {
         width: 110,
         // 自然日：原样展示，不做任何时区换算（《F01》§5.1）
         valueFormatter: (value) => formatNaturalDate(value as string | null),
-        renderCell: textCell<Project>(),
+        renderCell: textCell<ProjectListRow>(),
       },
       {
         field: 'end_date',
         headerName: '结束日期',
         width: 110,
-        valueFormatter: (value) => formatNaturalDate(value as string | null),
-        renderCell: textCell<Project>(),
+        valueFormatter: (value) => value == null ? '无期限' : formatNaturalDate(value),
+        renderCell: textCell<ProjectListRow>(),
       },
       {
         field: 'progress',
@@ -302,9 +341,9 @@ export default function ProjectListView() {
         headerName: '进度',
         width: 130,
         sortable: false, // 派生字段，不在白名单里
-        valueFormatter: (value: number) => `${value}%`,
-        renderCell: (params: GridRenderCellParams<Project, number>) => (
-          <ProgressCell value={params.value} />
+        valueFormatter: (value: number | null) => value == null ? '不适用' : `${value}%`,
+        renderCell: (params: GridRenderCellParams<ProjectListRow, number>) => (
+          params.value == null ? <CellText muted>不适用</CellText> : <ProgressCell value={params.value} />
         ),
       },
       {
@@ -315,7 +354,7 @@ export default function ProjectListView() {
         headerName: '逾期任务',
         width: 100,
         sortable: false,
-        renderCell: (params: GridRenderCellParams<Project, number>) =>
+        renderCell: (params: GridRenderCellParams<ProjectListRow, number>) =>
           (params.value ?? 0) > 0 ? (
             <StatusTag label={String(params.value)} tone="error" />
           ) : (
@@ -328,7 +367,7 @@ export default function ProjectListView() {
         headerName: '我的角色',
         width: 100,
         sortable: false,
-        renderCell: (params: GridRenderCellParams<Project>) => {
+        renderCell: (params: GridRenderCellParams<ProjectListRow>) => {
           const meta = projectMembershipMeta(params.row.membership_role);
           return meta ? (
             <StatusTag label={meta.label} tone={meta.tone} variant="outlined" />
@@ -343,7 +382,7 @@ export default function ProjectListView() {
         width: 140,
         // 版本字段原样透传，这里只是**展示**格式化（提交时仍走 useVersionedForm）
         valueFormatter: (value: string) => formatForDisplay(value, userTimeZone),
-        renderCell: textCell<Project>(),
+        renderCell: textCell<ProjectListRow>(),
       },
       {
         field: 'actions',
@@ -352,11 +391,12 @@ export default function ProjectListView() {
         sortable: false,
         filterable: false,
         disableColumnMenu: true,
-        renderCell: (params: GridRenderCellParams<Project>) => (
+        renderCell: (params: GridRenderCellParams<ProjectListRow>) => (
           <DataTooltip title="打开详情">
             <IconButton
               size="small"
-              aria-label={`打开项目 ${params.row.name}`}
+              tabIndex={params.hasFocus ? 0 : -1}
+            aria-label={`打开项目 ${params.row.name}`}
               onClick={(event) => {
                 event.stopPropagation();
                 navigate(`/projects/${params.row.id}`);
@@ -398,13 +438,8 @@ export default function ProjectListView() {
         </Stack>
       }
     >
-      <Stack spacing={2} sx={{ flex: 1, minHeight: 0 }}>
+      <Stack spacing={2} sx={{ flex: 1, minHeight: 0, minWidth: 0 }}>
         <Box
-          component="form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            commitFilters({ name: nameDraft });
-          }}
           sx={{ pb: 2, borderBottom: 1, borderColor: 'divider' }}
         >
           <Stack spacing={1.5}>
@@ -414,17 +449,20 @@ export default function ProjectListView() {
                 size="small"
                 label="项目名称"
                 placeholder="包含匹配"
-                value={nameDraft}
-                onChange={(event) => setNameDraft(event.target.value)}
+                value={nameInput.value}
+                onChange={(event) => nameInput.change(event.target.value)}
+                onBlur={nameInput.onBlur}
+                onKeyDown={nameInput.onKeyDown}
+                slotProps={{ htmlInput: { onCompositionStart: nameInput.onCompositionStart, onCompositionEnd: nameInput.onCompositionEnd } }}
                 sx={filterItemSx(220, 440)}
               />
               <TextField
                 select
                 size="small"
                 label="工作组"
-                value={filters.groupId}
-                onChange={(event) => commitFilters({ groupId: event.target.value })}
-                disabled={groupsLoading}
+                value={groupsReady ? groupId : ''}
+                onChange={(event) => changeGroup(event.target.value)}
+                disabled={groupsLoading || !groupsReady}
                 sx={filterItemSx(200, 400)}
                 slotProps={{ inputLabel: { shrink: true }, select: { displayEmpty: true } }}
               >
@@ -453,6 +491,15 @@ export default function ProjectListView() {
                   </MenuItem>
                 ))}
               </TextField>
+              <TextField
+                select size="small" label="项目类型" value={filters.kind}
+                onChange={(event) => commitFilters({ kind: event.target.value as ProjectKind | '' })}
+                sx={filterItemSx(150, 280)}
+                slotProps={{ inputLabel: { shrink: true }, select: { displayEmpty: true } }}
+              >
+                <MenuItem value="">全部</MenuItem>
+                {PROJECT_KIND_OPTIONS.map(({ value, label }) => <MenuItem key={value} value={value}>{label}</MenuItem>)}
+              </TextField>
             </Box>
 
             {/* ② 含归档 + 查询/重置：全部下移一行，靠右（与提醒页第二层一致） */}
@@ -469,13 +516,11 @@ export default function ProjectListView() {
                 label="含归档项目"
                 sx={{ m: 0 }}
               />
-              <Button type="submit" variant="contained" startIcon={<SearchIcon />}>
-                查询
-              </Button>
               <Button
                 type="button"
                 variant="outlined"
                 startIcon={<RestartAltIcon />}
+                onMouseDown={(event) => event.preventDefault()}
                 onClick={handleReset}
               >
                 重置
@@ -505,11 +550,12 @@ export default function ProjectListView() {
         <Box
           sx={{
             height: 'clamp(360px, calc(100dvh - 320px), 900px)',
+            minWidth: 0,
             display: 'flex',
             flexDirection: 'column',
           }}
         >
-          <LocalDataGrid<Project>
+          <LocalDataGrid<ProjectListRow>
             rows={rows}
             columns={columns}
             getRowId={(row) => row.id}
@@ -526,7 +572,7 @@ export default function ProjectListView() {
             // 默认列集合：把"开始日期 / 我的角色"收进列菜单，保证常用列在 1440 视口内不横向滚动
             initialState={{
               columns: {
-                columnVisibilityModel: { start_date: false, membership_role: false },
+                columnVisibilityModel: { start_date: false },
               },
             }}
             onRowClick={(params) => navigate(`/projects/${params.row.id}`)}

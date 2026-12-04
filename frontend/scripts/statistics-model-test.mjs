@@ -42,6 +42,14 @@ eq(m.selectedTasks(datesTasks, { kind: 'due', value: 3 }, today).map(t => t.id),
 eq(m.selectedTasks([child, cancelled], { kind: 'status', value: 'cancelled' }, today).map(t => t.id), ['c']);
 eq(m.selectedTasks([child], null, today).length, 1);
 for (const [date, valid] of [['2028-02-29', true], ['2026-02-29', false], ['2026-13-01', false], ['11/04/2026', false], ['', false], ['2026-11-04', true]]) eq(m.validDate(date), valid);
+eq(m.statisticsRangeError('', today), '');
+eq(m.statisticsRangeError(today, ''), '');
+eq(m.statisticsRangeError('2026-11-05', today), '开始日期不能晚于结束日期。');
+eq(m.statisticsRangeError('2026-02-30', today), '请输入完整有效的日期。');
+eq(m.statisticsRangeError('', today, today), '请填写周期开始和结束日期。');
+eq(m.statisticsRangeError('2026-11-05', '2026-11-08', today), '周期开始日期不能晚于今天。');
+eq(m.statisticsRangeError('2026-11-04', '2027-11-05', today), '');
+eq(m.statisticsRangeError('2026-11-04', '2027-11-06', today), '周期跨度不能超过 366 天。');
 eq(m.isUUID('0199f0c2-8b1e-7a3c-9d2f-5e6a7b8c9d20'), true);
 eq(m.isUUID('x'), false);
 const report = m.reportText('工作组甲 · 只读共享 · Asia/Shanghai', datesTasks, 1, '2026-11-04 10:00', today, 'http://localhost');

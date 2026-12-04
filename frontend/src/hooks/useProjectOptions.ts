@@ -1,101 +1,67 @@
-/**
- * 甘特图项目下拉的选项来源（`POST /projects/query`，《A04》）。
- *
- * 与 `useGroupOptions` 同构：一次最多取 100 个（《S02》§2.5 的上限），
- * **不把选项列表当权限依据**——能不能看某项目的甘特图仍由
- * `GET /plan-views/projects/{id}/gantt` 判定。
- *
- * 这里刻意不接 `useListQuery`：下拉只需要一份轻量选项，不需要分页/排序状态机。
- */
-
 import * as React from 'react';
-import { queryProjects } from '@/api/projects';
+import { getProject, queryProjects } from '@/api/projects';
 import { toApiError, type ApiError } from '@/api/client';
-import type { ProjectStatus } from '@/types/project';
+import { useAuthStore } from '@/stores/auth';
+import type { Project, ProjectStatus } from '@/types/project';
 
-const PAGE_SIZE = 100;
-
-export interface ProjectOption {
+interface ProjectOption {
   id: string;
   name: string;
   status: ProjectStatus;
 }
 
-export interface UseProjectOptionsResult {
-  options: ProjectOption[];
-  loading: boolean;
-  error: ApiError | null;
-  reload: () => void;
+function toOption(project: Project): ProjectOption {
+  return { id: project.id, name: project.name, status: project.status };
 }
 
-/**
- * @param enabled 为 false 时不发请求（成员视图用不到项目下拉）
- * @param name 已应用的项目名称筛选；空串表示不筛。**不要传输入框草稿值**，
- *             调用方应防抖后应用名称，避免每敲一个字都请求一次。
- */
-export function useProjectOptions(
-  enabled = true,
-  name = '',
-): UseProjectOptionsResult {
-  const [options, setOptions] = React.useState<ProjectOption[]>([]);
-  const [loading, setLoading] = React.useState(false);
-  const [error, setError] = React.useState<ApiError | null>(null);
+const empty: ProjectOption[] = [];
+
+export function useProjectOptions(enabled = true, name = '', selectedId = '') {
+  const account = useAuthStore((state) => state.user?.id);
   const [reloadToken, setReloadToken] = React.useState(0);
+  const [base, setBase] = React.useState<{ key: string; options: ProjectOption[]; error: ApiError | null }>();
+  const [selected, setSelected] = React.useState<{ key: string; option?: ProjectOption; error?: ApiError }>();
+  const key = JSON.stringify([account, name, reloadToken]);
+  const current = base?.key === key ? base : undefined;
+  const options = current?.options ?? empty;
+  const needsVerification = current && !current.error && selectedId && !options.some(({ id }) => id === selectedId);
+  const selectedKey = `${key}:${selectedId}`;
+  const verified = selected?.key === selectedKey ? selected : undefined;
 
   React.useEffect(() => {
-    if (!enabled) {
-      return undefined;
-    }
+    if (!enabled || !account) return;
     const controller = new AbortController();
-    let cancelled = false;
+    void queryProjects({ page: 1, page_size: 100, sort: 'name', name: name || undefined }, controller.signal)
+      .then((page) => {
+        if (!controller.signal.aborted) setBase({ key, options: page.data.map(toOption), error: null });
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) setBase({ key, options: [], error: toApiError(error) });
+      });
+    return () => controller.abort();
+  }, [account, enabled, key, name]);
 
-    setLoading(true);
-    setError(null);
+  React.useEffect(() => {
+    if (!enabled || !needsVerification) return;
+    const controller = new AbortController();
+    void getProject(selectedId, controller.signal).then((project) => {
+      if (controller.signal.aborted) return;
+      const visible = !project.archived_at && project.status !== 'archived' &&
+        project.name.toLocaleLowerCase().includes(name.toLocaleLowerCase());
+      setSelected({ key: selectedKey, option: visible ? toOption(project) : undefined });
+    }).catch((error: unknown) => {
+      if (controller.signal.aborted) return;
+      const apiError = toApiError(error);
+      setSelected({ key: selectedKey, error: apiError.isNotFound ? undefined : apiError });
+    });
+    return () => controller.abort();
+  }, [enabled, needsVerification, selectedId, selectedKey, name]);
 
-    void (async () => {
-      try {
-        const appliedName = name.trim();
-        const page = await queryProjects(
-          {
-            page: 1,
-            page_size: PAGE_SIZE,
-            sort: 'name',
-            ...(appliedName ? { name: appliedName } : {}),
-          },
-          controller.signal,
-        );
-        if (cancelled) {
-          return;
-        }
-        setOptions(
-          (page.data ?? []).map((project) => ({
-            id: project.id,
-            name: project.name,
-            status: project.status,
-          })),
-        );
-      } catch (caught) {
-        if (cancelled) {
-          return;
-        }
-        const apiError = toApiError(caught);
-        if (apiError.code !== 'aborted') {
-          setError(apiError);
-        }
-      } finally {
-        if (!cancelled) {
-          setLoading(false);
-        }
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [enabled, name, reloadToken]);
-
+  const loading = enabled && (!current || Boolean(needsVerification && !verified));
+  const error = current?.error ?? (needsVerification ? verified?.error : null) ?? null;
+  const result = React.useMemo(() => needsVerification && verified?.option ? [...options, verified.option] : options,
+    [needsVerification, options, verified]);
   const reload = React.useCallback(() => setReloadToken((token) => token + 1), []);
 
-  return { options, loading, error, reload };
+  return { options: result, loading, error, reload };
 }

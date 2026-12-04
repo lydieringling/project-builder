@@ -370,7 +370,7 @@ export default function TaskDetailDrawer({
               <AttachmentPanel
                 key={`attachments-${task.id}`}
                 target={{ kind: 'task', id: task.id }}
-                canWrite={canEdit}
+                permissionVersion={`${task.updated_at}:${task.can_upload_attachment}`}
                 canPurgeAll={canEdit && task.membership_role === 'owner'}
                 dense
               />

@@ -15,7 +15,8 @@ var (
 		{Name: "status", Column: "p.status"},
 		{Name: "visibility", Column: "p.visibility"},
 		{Name: "start_date", Column: "p.start_date"},
-		{Name: "end_date", Column: "p.end_date"},
+		{Name: "end_date", Column: "p.end_date", NullsLast: true},
+		{Name: "kind", Column: "p.kind"},
 		{Name: "created_at", Column: "p.created_at"},
 		{Name: "updated_at", Column: "p.updated_at"},
 	}, "end_date", false, "p.id")

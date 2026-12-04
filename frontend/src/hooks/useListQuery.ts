@@ -25,12 +25,14 @@ export interface ListQueryParams<TFilters> {
   pageSize: number;
   /** 排序表达式；没有排序时为 undefined */
   sort: string | undefined;
+  signal: AbortSignal;
 }
 
 export interface UseListQueryOptions<T, TFilters extends object> {
   /** 查询函数；内部用 ref 固定，不需要 `useCallback` 包装 */
   query: (params: ListQueryParams<TFilters>) => Promise<Page<T>>;
   initialFilters?: TFilters;
+  activeFilters?: TFilters;
   /** 允许排序的字段白名单；未列出的排序会被丢弃 */
   sortWhitelist?: readonly string[];
   initialSort?: GridSortModel;
@@ -93,6 +95,7 @@ export function useListQuery<T, TFilters extends object>(
   const {
     query,
     initialFilters,
+    activeFilters,
     sortWhitelist,
     initialSort = [],
     initialPageSize = DEFAULT_PAGE_SIZE,
@@ -104,13 +107,21 @@ export function useListQuery<T, TFilters extends object>(
   const [rowCount, setRowCount] = React.useState(0);
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<ApiError | null>(null);
-  const [filters, setFiltersState] = React.useState<TFilters>(
+  const [localFilters, setFiltersState] = React.useState<TFilters>(
     () => initialFilters ?? ({} as TFilters),
   );
-  const [paginationModel, setPaginationModel] = React.useState<GridPaginationModel>(() => ({
-    page: 0,
-    pageSize: initialPageSize,
+  const filters = activeFilters ?? localFilters;
+  const filtersKey = JSON.stringify(filters);
+  const [requestedPage, setPaginationModel] = React.useState(() => ({
+    model: { page: 0, pageSize: initialPageSize },
+    filtersKey,
   }));
+  const paginationModel = requestedPage.filtersKey === filtersKey ? requestedPage.model
+    : { ...requestedPage.model, page: 0 };
+  React.useLayoutEffect(() => {
+    setPaginationModel((previous) => previous.filtersKey === filtersKey ? previous
+      : { filtersKey, model: { ...previous.model, page: 0 } });
+  }, [filtersKey]);
   const [sortModel, setSortModel] = React.useState<GridSortModel>(initialSort);
   const [reloadToken, setReloadToken] = React.useState(0);
 
@@ -118,7 +129,6 @@ export function useListQuery<T, TFilters extends object>(
   queryRef.current = query;
 
   const sortExpression = toSortExpression(sortModel, sortWhitelist);
-  const filtersKey = JSON.stringify(filters);
   const depsKey = JSON.stringify(deps);
 
   React.useEffect(() => {
@@ -138,6 +148,7 @@ export function useListQuery<T, TFilters extends object>(
           page: toServerPage(paginationModel.page),
           pageSize: paginationModel.pageSize,
           sort: sortExpression,
+          signal: controller.signal,
         });
         if (cancelled) {
           return;
@@ -179,27 +190,32 @@ export function useListQuery<T, TFilters extends object>(
 
   const onPaginationModelChange = React.useCallback((model: GridPaginationModel) => {
     setPaginationModel((previous) =>
-      previous.page === model.page && previous.pageSize === model.pageSize
+      previous.filtersKey === filtersKey && previous.model.page === model.page && previous.model.pageSize === model.pageSize
         ? previous
-        : model,
+        : { model, filtersKey },
     );
+  }, [filtersKey]);
+
+  const firstPage = React.useCallback(() => {
+    setPaginationModel((previous) => previous.model.page === 0 ? previous
+      : { ...previous, model: { ...previous.model, page: 0 } });
   }, []);
 
   const onSortModelChange = React.useCallback((model: GridSortModel) => {
     setSortModel(model);
     // 排序变化同样回到第 1 页，避免停在越界页
-    setPaginationModel((previous) => ({ ...previous, page: 0 }));
-  }, []);
+    firstPage();
+  }, [firstPage]);
 
   const setFilters = React.useCallback((next: TFilters) => {
     setFiltersState(next);
-    setPaginationModel((previous) => ({ ...previous, page: 0 }));
-  }, []);
+    firstPage();
+  }, [firstPage]);
 
   const patchFilters = React.useCallback((patch: Partial<TFilters>) => {
     setFiltersState((previous) => ({ ...previous, ...patch }));
-    setPaginationModel((previous) => ({ ...previous, page: 0 }));
-  }, []);
+    firstPage();
+  }, [firstPage]);
 
   const reload = React.useCallback(() => {
     setReloadToken((token) => token + 1);

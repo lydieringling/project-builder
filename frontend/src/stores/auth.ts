@@ -12,6 +12,7 @@ import * as authApi from '@/api/auth';
 import { toApiError, type ApiError } from '@/api/client';
 import type { LoginBody } from '@/types/auth';
 import type { User } from '@/types/user';
+import { clearAccountTopFilters } from '@/utils/topFilterStorage';
 
 export type AuthStatus =
   /** 尚未探测过（应用刚启动） */
@@ -62,6 +63,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
       } catch (error) {
         const apiError = toApiError(error);
         if (apiError.isUnauthorized) {
+          clearAccountTopFilters(get().user?.id);
           // 未登录是正常分支：不当成错误展示
           set({ user: null, status: 'anonymous', error: null });
         } else {
@@ -89,15 +91,18 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
   },
 
   signOut: async () => {
+    const account = get().user?.id;
     try {
       await authApi.logout();
     } finally {
+      clearAccountTopFilters(account);
       // 即使后端返回错误，本地也必须回到未登录态，否则用户会卡在"看起来已登录"
       set({ user: null, status: 'anonymous', error: null });
     }
   },
 
   clear: () => {
+    clearAccountTopFilters(get().user?.id);
     set({ user: null, status: 'anonymous', error: null });
   },
 

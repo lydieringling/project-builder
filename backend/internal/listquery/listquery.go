@@ -77,7 +77,8 @@ type SortField struct {
 	// Name 是客户端在请求体中使用的字段名（snake_case）。
 	Name string
 	// Column 是数据库中对应的列名；必须是硬编码常量，绝不拼接用户输入。
-	Column string
+	Column    string
+	NullsLast bool
 }
 
 // SortValue 是解析后的排序项。
@@ -198,6 +199,9 @@ func (s *SortSpec) OrderBy(values []SortValue) string {
 		direction := "ASC"
 		if value.Desc {
 			direction = "DESC"
+		}
+		if value.Field.NullsLast {
+			direction += " NULLS LAST"
 		}
 		if value.Field.Column == s.idColumn {
 			hasID = true

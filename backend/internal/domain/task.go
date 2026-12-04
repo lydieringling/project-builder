@@ -268,34 +268,14 @@ func TaskDepth(ancestorCount int) int { return ancestorCount + 1 }
 //   - 组内共享只影响"是否能看到共享任务"：组内只读 → 仅读已共享任务；
 //     组内可编辑 → 可读写已共享任务；未共享任务一律不可见；
 //   - 归档项目一律只读。
-func TaskPermission(task Task, project Project, projectPermission Permission) Permission {
-	if projectPermission == PermNone {
+func TaskPermission(task Task, project Project, projectPermission Permission, projectMember bool) Permission {
+	if projectPermission == PermNone || (!task.IsShared && !projectMember && projectPermission != PermManage) {
 		return PermNone
 	}
-
-	// 归档项目只读：即使有写权限也只给读。
 	if project.IsReadOnly() {
 		return PermRead
 	}
-
-	// 项目成员：按项目内角色决定。
-	if projectPermission.AtLeast(PermManage) {
-		return PermManage
-	}
-	if projectPermission.AtLeast(PermWrite) {
-		// 需要区分"项目成员"与"组内可编辑"两种来源：
-		// 后者只能操作已共享任务。
-		if project.Visibility == ProjectVisibilityGroupEditable && !task.IsShared {
-			return PermNone
-		}
-		return PermWrite
-	}
-
-	// 仅读权限：组内只读只能看到已共享任务。
-	if task.IsShared {
-		return PermRead
-	}
-	return PermNone
+	return projectPermission
 }
 
 // ValidateTaskMemberInvariant 校验任务成员不变式。

@@ -9,6 +9,7 @@
 import type { StatusTone } from '@/components/common/StatusTag';
 import type {
   ProjectMemberRole,
+  ProjectKind,
   ProjectStatus,
   ProjectVisibility,
 } from '@/types/project';
@@ -77,3 +78,8 @@ export function projectMembershipMeta(
 export const PROJECT_STATUS_OPTIONS: { value: ProjectStatus; label: string }[] = (
   Object.keys(PROJECT_STATUS_META) as ProjectStatus[]
 ).map((value) => ({ value, label: PROJECT_STATUS_META[value].label }));
+
+export const PROJECT_KIND_OPTIONS: { value: ProjectKind; label: string }[] = [
+  { value: 'scheduled', label: '有期限' },
+  { value: 'open_ended', label: '无期限' },
+];

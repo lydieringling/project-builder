@@ -54,6 +54,7 @@ export interface PlanSummaryTilesProps {
 
 export default function PlanSummaryTiles({ summary }: PlanSummaryTilesProps) {
   const overall = Math.min(100, Math.max(0, Math.round(summary?.overall_progress ?? 0)));
+  const progressProjects = summary?.progress_project_count ?? summary?.project_count ?? 0;
 
   return (
     <Grid container spacing={2}>
@@ -68,7 +69,7 @@ export default function PlanSummaryTiles({ summary }: PlanSummaryTilesProps) {
       </Grid>
       <Grid size={{ xs: 6, sm: 4, md: 2 }}>
         <Tile
-          label="逾期"
+          label="逾期任务"
           value={summary?.overdue_task_count ?? 0}
           tone={(summary?.overdue_task_count ?? 0) > 0 ? 'error' : 'default'}
           hint={(summary?.overdue_task_count ?? 0) > 0 ? '需要关注' : undefined}
@@ -82,14 +83,14 @@ export default function PlanSummaryTiles({ summary }: PlanSummaryTilesProps) {
                 总体进度
               </Typography>
               <Typography variant="h6" sx={{ fontVariantNumeric: 'tabular-nums' }}>
-                {overall}%
+                {progressProjects > 0 ? `${overall}%` : '不适用'}
               </Typography>
             </Stack>
-            <Box sx={{ mt: 1 }}>
+            {progressProjects > 0 && <Box sx={{ mt: 1 }}>
               <LinearProgress variant="determinate" value={overall} sx={{ height: 8, borderRadius: 4 }} />
-            </Box>
+            </Box>}
             <Typography variant="caption" color="text.secondary">
-              项目有效进度等权平均，不含取消项目
+              {progressProjects > 0 ? `${progressProjects} 个有期限项目的平均进度` : '当前没有参与计算的有期限项目'}
             </Typography>
           </CardContent>
         </Card>

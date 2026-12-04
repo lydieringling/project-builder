@@ -5,7 +5,7 @@ import { zhCN } from '@mui/x-data-grid/locales';
 
 type LocalDataGridProps<R extends GridValidRowModel> = Omit<
   DataGridProps<R>,
-  'filterMode' | 'paginationMode' | 'onPaginationModelChange' | 'showToolbar'
+  'paginationMode' | 'onPaginationModelChange' | 'showToolbar'
 > & {
   onPaginationModelChange?: (model: GridPaginationModel) => void;
 };
@@ -32,6 +32,7 @@ export default function LocalDataGrid<R extends GridValidRowModel>({
   label,
   localeText,
   slotProps,
+  filterMode = 'client',
   ...props
 }: LocalDataGridProps<R>) {
   const gridColumns = React.useMemo(() => columns.map((column) => column.field === 'actions'
@@ -57,7 +58,7 @@ export default function LocalDataGrid<R extends GridValidRowModel>({
       rowCount={rowCount}
       loading={loading}
       paginationMode="server"
-      filterMode="client"
+      filterMode={filterMode}
       showToolbar
       label={label ?? (paginated ? '当前页搜索与筛选' : undefined)}
       localeText={{ ...zhCN.components.MuiDataGrid.defaultProps.localeText, ...(paginated ? currentPageText : {}), ...localeText }}

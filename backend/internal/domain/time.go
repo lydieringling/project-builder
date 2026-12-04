@@ -113,6 +113,14 @@ func FormatOptionalTimestamp(t *time.Time) *string {
 	return &formatted
 }
 
+func FormatOptionalDate(t *time.Time) *string {
+	if t == nil {
+		return nil
+	}
+	value := FormatDate(*t)
+	return &value
+}
+
 // ParseDate 解析 YYYY-MM-DD 业务日期。
 func ParseDate(raw string) (time.Time, error) {
 	t, err := time.Parse(DateLayout, raw)

@@ -1,139 +1,126 @@
-/**
- * 计划视图的行模型（个人计划与组内计划共用）。
- *
- * 服务端返回的是**两个平铺数组**（`projects` + `tasks`，见《A06》§1）：
- * - `projects` 已按 `end_date`、`id` 升序；
- * - `tasks` 已按 `start_date`、`end_date`、`id` 升序，层级靠 `parent_id` 自行组装（最多 3 层）。
- *
- * 这里把两者合成**一张表**：每个项目一行"项目行"，其下紧跟它自己的任务行（按 `parent_id` 递归缩进）。
- * 之所以不用 DataGrid 的 `treeData`：那需要行自带完整路径且对行类型统一，
- * 而我们的项目行与任务行**语义不同**（列展示、点击行为、权限来源都不一样），
- * 用"扁平行 + depth 缩进"更直白，也不依赖额外特性。
- */
-
 import type { PlanProject, PlanTask, PlanViewPayload } from '@/types/plan';
-import type { ProjectStatus } from '@/types/project';
-import type { TaskStatus } from '@/types/task';
+import type { ProjectOwner } from '@/types/project';
 
-/** 缩进的最大层级（《A05》：任务层级最多 3 层；防御性地留一层余量） */
-const MAX_DEPTH = 4;
+export type PlanRow =
+  | { id: string; kind: 'project'; project: PlanProject; depth: number; sequence: string }
+  | { id: string; kind: 'task'; task: PlanTask; depth: number; sequence: string };
 
-export interface PlanProjectRow {
-  /** 行 id：项目行的 id 就是项目 id（与任务 id 不会重复） */
-  readonly id: string;
-  readonly kind: 'project';
-  readonly project: PlanProject;
-  readonly depth: 0;
-}
-
-export interface PlanTaskRow {
-  readonly id: string;
-  readonly kind: 'task';
-  readonly task: PlanTask;
-  /** 0 = 顶层任务；项目行下的第一层任务 depth 为 1 */
-  readonly depth: number;
-}
-
-export type PlanRow = PlanProjectRow | PlanTaskRow;
-
-export function isProjectRow(row: PlanRow): row is PlanProjectRow {
+export function isProjectRow(row: PlanRow): row is Extract<PlanRow, { kind: 'project' }> {
   return row.kind === 'project';
 }
 
-export function isTaskRow(row: PlanRow): row is PlanTaskRow {
-  return row.kind === 'task';
+export function planRowOwner(row: PlanRow): ProjectOwner | null {
+  return isProjectRow(row) ? row.project.owner : row.task.owner;
 }
 
-/**
- * 把 `projects` + `tasks` 合成扁平行数组：项目行在前，其任务行紧随其后。
- *
- * 同一父任务下的子任务保持**服务端给的顺序**（`start_date` → `end_date` → `id`）。
- * 带 `visited` 守卫：万一数据里出现环（正常不会），也只是少显示而不是死循环。
- */
-export function buildPlanRows(payload: PlanViewPayload | null | undefined): PlanRow[] {
-  if (!payload) {
-    return [];
-  }
+const statusOrder: readonly string[] = ['not_started', 'in_progress', 'paused', 'completed', 'cancelled', 'archived'];
+const roleOrder: readonly string[] = ['owner', 'member', 'guest'];
+const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
 
-  const tasksByProject = new Map<string, PlanTask[]>();
+function sortValue(row: PlanRow, field: string): string | number | null {
+  const project = isProjectRow(row) ? row.project : null;
+  const value = isProjectRow(row) ? row.project : row.task;
+  switch (field) {
+    case 'name': return value.name;
+    case 'owner': return planRowOwner(row)?.display_name ?? null;
+    case 'my_role': return project ? roleOrder.indexOf(project.my_role ?? 'guest') : null;
+    case 'status': return statusOrder.indexOf(value.status);
+    case 'priority': return isProjectRow(row) ? null : row.task.priority;
+    case 'progress': return value.progress;
+    case 'start_date': return value.start_date;
+    case 'end_date': return value.end_date;
+    case 'overdue': return project ? project.overdue_task_count : Number(!isProjectRow(row) && row.task.is_overdue);
+    case 'members': return isProjectRow(row) || !row.task.members.length ? null
+      : row.task.members.map((member) => member.display_name).sort(collator.compare).join('、');
+    case 'updated_at':
+      // Normalize the fractional seconds of UTC timestamps before comparing.
+      return typeof value.updated_at === 'string'
+        ? value.updated_at.replace(/(?:\.(\d+))?Z$/, (_match, fraction: string | undefined) => (fraction ?? '').padEnd(9, '0'))
+        : null;
+    default: return null;
+  }
+}
+
+export function comparePlanRows(left: PlanRow, right: PlanRow, field: string, descending = false): number {
+  const a = sortValue(left, field);
+  const b = sortValue(right, field);
+  if (a == null) return b == null ? 0 : 1;
+  if (b == null) return -1;
+  const order = typeof a === 'number' && typeof b === 'number' ? a - b : collator.compare(String(a), String(b));
+  return descending ? -order : order;
+}
+
+export function buildPlanRows(
+  payload: PlanViewPayload | null | undefined,
+  matches: (row: PlanRow) => boolean = () => true,
+  compare?: (left: PlanRow, right: PlanRow) => number,
+): PlanRow[] {
+  if (!payload) return [];
+
+  const projects: PlanRow[] = payload.projects.map((project) => ({
+    id: project.id, kind: 'project', project, depth: 0, sequence: '',
+  }));
+  const projectIds = new Set(projects.map((row) => row.id));
+  const tasks = new Map<string, Extract<PlanRow, { kind: 'task' }>>();
   for (const task of payload.tasks) {
-    const bucket = tasksByProject.get(task.project_id);
-    if (bucket) {
-      bucket.push(task);
-    } else {
-      tasksByProject.set(task.project_id, [task]);
+    if (projectIds.has(task.project_id)) {
+      tasks.set(task.id, { id: task.id, kind: 'task', task, depth: 0, sequence: '' });
     }
   }
 
-  const rows: PlanRow[] = [];
-  for (const project of payload.projects) {
-    rows.push({ id: project.id, kind: 'project', project, depth: 0 });
+  const parents = new Map<string, string>();
+  const children = new Map<string, PlanRow[]>();
+  for (const row of tasks.values()) {
+    const candidate = row.task.parent_id ? tasks.get(row.task.parent_id) : undefined;
+    const parentId = candidate?.task.project_id === row.task.project_id ? candidate.id : row.task.project_id;
+    parents.set(row.id, parentId);
+    const siblings = children.get(parentId);
+    if (siblings) siblings.push(row);
+    else children.set(parentId, [row]);
+  }
 
-    const projectTasks = tasksByProject.get(project.id) ?? [];
-    if (projectTasks.length === 0) {
-      continue;
-    }
-
-    // parent_id → 子任务（保持服务端顺序）
-    const childrenOf = new Map<string | null, PlanTask[]>();
-    for (const task of projectTasks) {
-      const key = task.parent_id ?? null;
-      const bucket = childrenOf.get(key);
-      if (bucket) {
-        bucket.push(task);
-      } else {
-        childrenOf.set(key, [task]);
-      }
-    }
-
-    const visited = new Set<string>();
-    const walk = (parentId: string | null, depth: number): void => {
-      if (depth > MAX_DEPTH) {
-        return;
-      }
-      for (const task of childrenOf.get(parentId) ?? []) {
-        if (visited.has(task.id)) {
-          continue;
-        }
-        visited.add(task.id);
-        rows.push({ id: task.id, kind: 'task', task, depth });
-        walk(task.id, depth + 1);
-      }
-    };
-    walk(null, 1);
-
-    // 父任务不可见（被筛掉）时，子任务不会出现在上面的遍历里；补一遍兜底，避免"任务总数对不上"
-    for (const task of projectTasks) {
-      if (!visited.has(task.id)) {
-        visited.add(task.id);
-        rows.push({ id: task.id, kind: 'task', task, depth: 1 });
-      }
+  const included = new Set(projects.filter(matches).map((row) => row.id));
+  for (const row of tasks.values()) {
+    if (!matches(row)) continue;
+    let id: string | undefined = row.id;
+    while (id && !included.has(id)) {
+      included.add(id);
+      id = parents.get(id);
     }
   }
 
-  return rows;
+  const result: PlanRow[] = [];
+  const visited = new Set<string>();
+  function appendSiblings(siblings: PlanRow[], depth: number, prefix: string) {
+    if (compare) siblings.sort(compare);
+    let position = 0;
+    for (const row of siblings) {
+      if (!included.has(row.id) || visited.has(row.id)) continue;
+      visited.add(row.id);
+      position += 1;
+      const sequence = `${prefix}${position}`;
+      result.push({ ...row, depth, sequence });
+      const branch = children.get(row.id);
+      if (branch) appendSiblings(branch, depth + 1, `${sequence}.`);
+    }
+  }
+
+  appendSiblings(projects, 0, '');
+  return result;
 }
 
-export function planRowName(row: PlanRow): string {
-  return isProjectRow(row) ? row.project.name : row.task.name;
-}
-
-export function planRowStatus(row: PlanRow): TaskStatus | ProjectStatus {
-  return isProjectRow(row) ? row.project.status : row.task.status;
-}
-
-export function planRowProgress(row: PlanRow): number {
-  return isProjectRow(row) ? row.project.progress : row.task.progress;
-}
-
-export function planRowIsOverdue(row: PlanRow): boolean {
-  return isProjectRow(row) ? row.project.overdue_task_count > 0 : row.task.is_overdue;
-}
-
-export function planRowStart(row: PlanRow): string {
-  return isProjectRow(row) ? row.project.start_date : row.task.start_date;
-}
-
-export function planRowEnd(row: PlanRow): string {
-  return isProjectRow(row) ? row.project.end_date : row.task.end_date;
+export function planPersonOptions(people: readonly (ProjectOwner | null | undefined)[]) {
+  const unique = new Map<string, ProjectOwner>();
+  for (const person of people) {
+    if (person) unique.set(person.user_id, person);
+  }
+  const nameCounts = new Map<string, number>();
+  for (const person of unique.values()) {
+    nameCounts.set(person.display_name, (nameCounts.get(person.display_name) ?? 0) + 1);
+  }
+  return Array.from(unique.values(), (person) => ({
+    value: person.user_id,
+    label: (nameCounts.get(person.display_name) ?? 0) > 1
+      ? `${person.display_name}（${person.username}）` : person.display_name,
+  })).sort((left, right) => collator.compare(left.label, right.label));
 }

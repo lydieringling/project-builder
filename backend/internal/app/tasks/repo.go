@@ -27,23 +27,24 @@ const taskReturningColumns = `id, project_id, parent_id, created_by, name, descr
 
 // TaskRecord 是 tasks 表的行记录。
 type TaskRecord struct {
-	ID          string
-	ProjectID   string
-	ParentID    *string
-	CreatedBy   string
-	Name        string
-	Description *string
-	Status      string
-	HasChildren bool
-	Progress    int
-	Priority    int
-	StartDate   time.Time
-	EndDate     time.Time
-	IsMilestone bool
-	IsShared    bool
-	DeletedAt   *time.Time
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	CanUploadAttachment bool
+	ID                  string
+	ProjectID           string
+	ParentID            *string
+	CreatedBy           string
+	Name                string
+	Description         *string
+	Status              string
+	HasChildren         bool
+	Progress            int
+	Priority            int
+	StartDate           time.Time
+	EndDate             time.Time
+	IsMilestone         bool
+	IsShared            bool
+	DeletedAt           *time.Time
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
 	// UpdatedBy 是最近一次修改本行的用户（需求文档 5.6：查看任务最后修改人）。
 	//
 	// 它与 UpdatedAt 跟踪**同一个事件**：两者在同一条写语句里一起推进。
@@ -274,7 +275,7 @@ func (r *Repository) FindTaskForUser(ctx context.Context, taskID, userID string,
 	var record TaskRecord
 	var memberID, memberTaskID, memberUserID, memberRole *string
 
-	err := r.pool.QueryRow(ctx, query, taskID, userID).Scan(
+	err := apperr.TransactionReader(ctx, r.pool).QueryRow(ctx, query, taskID, userID).Scan(
 		&record.ID, &record.ProjectID, &record.ParentID, &record.CreatedBy,
 		&record.Name, &record.Description, &record.Status, &record.Progress,
 		&record.Priority, &record.StartDate, &record.EndDate,
@@ -1008,12 +1009,11 @@ func lockProjectForTask(ctx context.Context, tx apperr.Querier, id string, isPro
 	if isProject {
 		query = `SELECT status, archived_at FROM projects WHERE id=$1 FOR UPDATE`
 	}
-	var status string
-	var archived *time.Time
-	if err := tx.QueryRow(ctx, query, id).Scan(&status, &archived); err != nil {
+	var project domain.Project
+	if err := tx.QueryRow(ctx, query, id).Scan(&project.Status, &project.ArchivedAt); err != nil {
 		return err
 	}
-	if status == domain.ProjectStatusArchived || archived != nil {
+	if project.IsReadOnly() {
 		return domain.ArchivedError()
 	}
 	return nil

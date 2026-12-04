@@ -54,7 +54,7 @@ func (h *Handler) Register(api *gin.RouterGroup) {
 // 这类"看起来对了"的错误最难发现。
 var (
 	personalParams = []string{
-		"project_id", "project_status", "project_owner_id",
+		"project_id", "project_status", "project_owner_id", "project_kind",
 		"task_status", "task_owner_id", "task_member_id", "priority",
 		"due_from", "due_to", "overdue", "include_archived",
 	}
@@ -76,7 +76,8 @@ type projectResponse struct {
 	Status      string  `json:"status"`
 	Visibility  string  `json:"visibility"`
 	StartDate   string  `json:"start_date"`
-	EndDate     string  `json:"end_date"`
+	EndDate     *string `json:"end_date"`
+	Kind        string  `json:"kind"`
 	Color       *string `json:"color"`
 	ArchivedAt  *string `json:"archived_at"`
 	// IsArchived 与 IsReadOnly 是派生布尔值，省得每个客户端各自判断
@@ -84,12 +85,16 @@ type projectResponse struct {
 	IsArchived bool `json:"is_archived"`
 	IsReadOnly bool `json:"is_read_only"`
 
-	OwnerID   *string `json:"owner_id"`
-	MyRole    *string `json:"my_role"`
-	TaskCount int     `json:"task_count"`
+	OwnerID        *string             `json:"owner_id"`
+	Owner          *domain.UserSummary `json:"owner"`
+	IsOverdue      bool                `json:"is_overdue"`
+	OpenTaskCount  int                 `json:"open_task_count"`
+	MilestoneCount int                 `json:"milestone_count"`
+	MyRole         *string             `json:"my_role"`
+	TaskCount      int                 `json:"task_count"`
 	// Progress 与 OverdueTaskCount 基于**本视图可见任务**（见 service 中的说明）。
-	Progress         int `json:"progress"`
-	OverdueTaskCount int `json:"overdue_task_count"`
+	Progress         *int `json:"progress"`
+	OverdueTaskCount int  `json:"overdue_task_count"`
 
 	UpdatedAt string `json:"updated_at"`
 }
@@ -134,11 +139,12 @@ type taskResponse struct {
 
 // summaryResponse 是计划视图的汇总统计。
 type summaryResponse struct {
-	ProjectCount        int `json:"project_count"`
-	TaskCount           int `json:"task_count"`
-	InProgressTaskCount int `json:"in_progress_task_count"`
-	OverdueTaskCount    int `json:"overdue_task_count"`
-	OverallProgress     int `json:"overall_progress"`
+	ProjectCount         int `json:"project_count"`
+	TaskCount            int `json:"task_count"`
+	InProgressTaskCount  int `json:"in_progress_task_count"`
+	OverdueTaskCount     int `json:"overdue_task_count"`
+	OverallProgress      int `json:"overall_progress"`
+	ProgressProjectCount int `json:"progress_project_count"`
 }
 
 // viewResponse 是个人/组内计划视图的响应。
@@ -173,15 +179,24 @@ func newProjectResponse(view ProjectView) projectResponse {
 		Status:           record.Status,
 		Visibility:       record.Visibility,
 		StartDate:        domain.FormatDate(record.StartDate),
-		EndDate:          domain.FormatDate(record.EndDate),
+		EndDate:          domain.FormatOptionalDate(record.EndDate),
+		Kind:             record.Kind,
 		Color:            record.Color,
 		IsArchived:       project.IsArchived(),
 		IsReadOnly:       project.IsReadOnly(),
-		OwnerID:          record.OwnerID,
+		Owner:            record.Owner,
+		IsOverdue:        view.IsOverdue,
+		OpenTaskCount:    view.OpenTaskCount,
+		MilestoneCount:   view.MilestoneCount,
 		TaskCount:        view.TaskCount,
-		Progress:         view.Progress,
 		OverdueTaskCount: view.OverdueTaskCount,
 		UpdatedAt:        domain.FormatTimestamp(record.UpdatedAt),
+	}
+	if record.Owner != nil {
+		response.OwnerID = &record.Owner.UserID
+	}
+	if record.Kind != domain.ProjectKindOpenEnded {
+		response.Progress = &view.Progress
 	}
 	if record.ArchivedAt != nil {
 		formatted := domain.FormatTimestamp(*record.ArchivedAt)
@@ -244,11 +259,12 @@ func newTaskResponse(view TaskView) taskResponse {
 // newSummaryResponse 转换汇总统计。
 func newSummaryResponse(summary Summary) summaryResponse {
 	return summaryResponse{
-		ProjectCount:        summary.ProjectCount,
-		TaskCount:           summary.TaskCount,
-		InProgressTaskCount: summary.InProgressTaskCount,
-		OverdueTaskCount:    summary.OverdueTaskCount,
-		OverallProgress:     summary.OverallProgress,
+		ProjectCount:         summary.ProjectCount,
+		TaskCount:            summary.TaskCount,
+		InProgressTaskCount:  summary.InProgressTaskCount,
+		OverdueTaskCount:     summary.OverdueTaskCount,
+		OverallProgress:      summary.OverallProgress,
+		ProgressProjectCount: summary.ProgressProjectCount,
 	}
 }
 
@@ -437,6 +453,9 @@ func parseFilter(c *gin.Context, allowed []string) (Filter, error) {
 		filter.Project.IncludeArchived = *includeArchived
 	}
 
+	if value := c.Query("project_kind"); value != "" {
+		filter.Project.Kind = &value
+	}
 	if value := c.Query("project_status"); value != "" {
 		filter.Project.Status = &value
 	}

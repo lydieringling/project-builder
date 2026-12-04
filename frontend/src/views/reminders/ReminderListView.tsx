@@ -48,6 +48,8 @@ import {
 } from '@/components/reminder/reminderMeta';
 import { describeApiError, useApiError } from '@/hooks/useApiError';
 import { useDialogs } from '@/hooks/useDialogs';
+import { useManualPageFilters, type FilterSearch } from '@/hooks/usePageFilters';
+import { filterEnum, filterId, filterParam } from '@/utils/topFilterStorage';
 import { useListQuery } from '@/hooks/useListQuery';
 import { useNotifications } from '@/hooks/useNotifications';
 import { useAuthStore } from '@/stores/auth';
@@ -67,6 +69,15 @@ interface ReminderFilters {
 
 const INITIAL_FILTERS: ReminderFilters = { kind: '', task_id: '', pageStatus: '' };
 
+const reminderSearch: FilterSearch<ReminderFilters> = {
+  keys: ['kind', 'task_id', 'taskId', 'pageStatus', 'status'],
+  read: (params, base) => ({
+    kind: filterEnum(filterParam(params, 'kind'), ['', ...REMINDER_KIND_OPTIONS.map(({ value }) => value)]) ?? base.kind,
+    task_id: filterId(filterParam(params, 'task_id', 'taskId')) ?? base.task_id,
+    pageStatus: filterEnum(filterParam(params, 'pageStatus', 'status'), ['', ...REMINDER_STATUS_OPTIONS.map(({ value }) => value)] as const) ?? base.pageStatus,
+  }),
+};
+
 export default function ReminderListView() {
   const dialogs = useDialogs();
   const { show } = useNotifications();
@@ -75,7 +86,8 @@ export default function ReminderListView() {
   const userTimeZone = useAuthStore((state) => state.user?.timezone);
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const [draft, setDraft] = React.useState<ReminderFilters>(INITIAL_FILTERS);
+  const cache = useManualPageFilters('reminders', INITIAL_FILTERS, reminderSearch);
+  const { draft, setDraft } = cache;
   const [retryingId, setRetryingId] = React.useState<string | null>(null);
 
   const taskIdError = draft.task_id !== '' && !isUuid(draft.task_id) ? '请输入完整的任务编号' : null;
@@ -90,10 +102,9 @@ export default function ReminderListView() {
     sortModel,
     onSortModelChange,
     filters,
-    setFilters,
     reload,
   } = useListQuery<Reminder, ReminderFilters>({
-    query: ({ page, pageSize, sort, filters: current }) => {
+    query: ({ page, pageSize, sort, filters: current, signal }) => {
       const query: ReminderQuery = { page, page_size: pageSize };
       if (current.kind) {
         query.kind = current.kind as ReminderQuery['kind'];
@@ -105,9 +116,9 @@ export default function ReminderListView() {
         // `useListQuery` 已按白名单过滤，这里只把 string 收窄回契约的字面量联合
         query.sort = sort as ReminderQuery['sort'];
       }
-      return queryReminders(query);
+      return queryReminders(query, signal);
     },
-    initialFilters: INITIAL_FILTERS,
+    activeFilters: cache.applied,
     initialSort: [{ field: 'scheduled_for', sort: 'desc' }],
     sortWhitelist: SORT_WHITELIST,
     deps: [],
@@ -119,17 +130,17 @@ export default function ReminderListView() {
     [filters.pageStatus, rows],
   );
 
-  const apply = React.useCallback(() => {
-    if (draft.task_id !== '' && !isUuid(draft.task_id)) {
-      return; // 明显的非法输入先在本地拦住，别让服务端退化成空列表
+  function apply() {
+    if (!taskIdError) {
+      cache.apply();
+      onPaginationModelChange({ ...paginationModel, page: 0 });
     }
-    setFilters(draft);
-  }, [draft, setFilters]);
+  }
 
-  const reset = React.useCallback(() => {
-    setDraft(INITIAL_FILTERS);
-    setFilters(INITIAL_FILTERS);
-  }, [setFilters]);
+  function reset() {
+    cache.reset();
+    onPaginationModelChange({ ...paginationModel, page: 0 });
+  }
 
   const reminderId = searchParams.get('reminderId');
   const openDetail = React.useCallback(

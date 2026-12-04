@@ -21,7 +21,7 @@ type Store interface {
 	CountProjects(ctx context.Context, filter ListFilter) (int, error)
 	CreateProjectInTx(ctx context.Context, params CreateProjectParams) (ProjectRecord, error)
 	UpdateProject(ctx context.Context, params ProjectUpdateParams) (ProjectRecord, error)
-	ArchiveProject(ctx context.Context, projectID string, expectedUpdated, archivedAt time.Time, audit *apperr.AuditWrite) (ProjectRecord, error)
+	ArchiveProject(ctx context.Context, projectID, actorID string, today, expectedUpdated, archivedAt time.Time, audit *apperr.AuditWrite) (ProjectRecord, error)
 
 	FindMember(ctx context.Context, projectID, userID string) (MemberRecord, error)
 	ListMembers(ctx context.Context, filter MemberFilter, orderBy string, limit, offset int) ([]MemberRecord, error)
@@ -55,11 +55,14 @@ type TimezoneProvider interface {
 
 // Service 承载项目用例。
 type Service struct {
-	repo      Store
-	timezones TimezoneProvider
-	ids       *idgen.Generator
-	clk       clock.Clock
-	logger    *slog.Logger
+	repo                     Store
+	timezones                TimezoneProvider
+	ids                      *idgen.Generator
+	clk                      clock.Clock
+	logger                   *slog.Logger
+	businessLocation         *time.Location
+	autoArchiveEnabled       bool
+	disableOpenEndedCreation bool
 	// audit 是操作记录的写入方：**由仓储在业务事务里调用**（见 apperr.AuditWrite）。
 	audit apperr.AuditWriter
 }
@@ -73,7 +76,10 @@ type Options struct {
 	Clock     clock.Clock
 	Logger    *slog.Logger
 	// Audit 为 nil 时不记操作记录（单元测试或不需要审计的装配）。
-	Audit apperr.AuditWriter
+	Audit                    apperr.AuditWriter
+	BusinessLocation         *time.Location
+	AutoArchiveEnabled       bool
+	DisableOpenEndedCreation bool
 }
 
 // NewService 构造项目用例服务。
@@ -87,12 +93,15 @@ func NewService(opts Options) *Service {
 		clk = clock.NewSystem()
 	}
 	return &Service{
-		repo:      opts.Store,
-		timezones: opts.Timezones,
-		ids:       opts.IDs,
-		clk:       clk,
-		logger:    logger,
-		audit:     opts.Audit,
+		repo:                     opts.Store,
+		timezones:                opts.Timezones,
+		ids:                      opts.IDs,
+		clk:                      clk,
+		logger:                   logger,
+		audit:                    opts.Audit,
+		businessLocation:         opts.BusinessLocation,
+		autoArchiveEnabled:       opts.AutoArchiveEnabled,
+		disableOpenEndedCreation: opts.DisableOpenEndedCreation,
 	}
 }
 
@@ -161,8 +170,9 @@ type CreateInput struct {
 	Description *string
 	GroupID     string
 	Visibility  *string
+	Kind        string
 	StartDate   time.Time
-	EndDate     time.Time
+	EndDate     *time.Time
 	Color       *string
 	CreatorID   string
 }
@@ -172,19 +182,25 @@ type CreateInput struct {
 // 需求文档 5.3：新项目默认为私有、未开始，创建者为持有者和成员。
 // 创建者必须是归属工作组的活跃成员——否则会创建出"自己看不见的项目"。
 func (s *Service) Create(ctx context.Context, in CreateInput) (ProjectRecord, error) {
+	if in.Kind == "" {
+		in.Kind = domain.ProjectKindScheduled
+	}
+	if err := domain.ValidateProjectDateRange(in.Kind, in.StartDate, in.EndDate); err != nil {
+		return ProjectRecord{}, err
+	}
+	if s.disableOpenEndedCreation && in.Kind == domain.ProjectKindOpenEnded {
+		return ProjectRecord{}, domain.ErrConflict.WithField("kind", "当前未开放创建无期限项目")
+	}
 	normalized, fields := domain.NormalizeProjectCreate(domain.ProjectInput{
 		Name:        in.Name,
 		Description: in.Description,
 		GroupID:     in.GroupID,
+		Kind:        in.Kind,
 		StartDate:   in.StartDate,
 		EndDate:     in.EndDate,
 		Visibility:  in.Visibility,
 		Color:       in.Color,
 	})
-	// 日期区间倒置必须返回契约规定的 400 invalid_date_range，而不是 422。
-	if dateErr := domain.ProjectDateRangeError(in.StartDate, in.EndDate); dateErr != nil {
-		return ProjectRecord{}, dateErr
-	}
 	if len(fields) > 0 {
 		return ProjectRecord{}, domain.ErrValidation.WithFields(fields)
 	}
@@ -228,6 +244,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (ProjectRecord, er
 		CreatedBy:   in.CreatorID,
 		GroupID:     normalized.GroupID,
 		Visibility:  visibility,
+		Kind:        normalized.Kind,
 		StartDate:   normalized.StartDate,
 		EndDate:     normalized.EndDate,
 		Color:       normalized.Color,
@@ -236,6 +253,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (ProjectRecord, er
 			"name":       normalized.Name,
 			"group_id":   normalized.GroupID,
 			"visibility": visibility,
+			"kind":       normalized.Kind,
 		}),
 	})
 	if err != nil {
@@ -258,7 +276,8 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (ProjectRecord, er
 		slog.String("group_id", created.GroupID),
 		slog.String("creator_id", in.CreatorID),
 	)
-	return created, nil
+	created.ActorActive = true
+	return s.decorate(created, in.CreatorID, s.businessDay()), nil
 }
 
 // Detail 返回项目详情。
@@ -273,14 +292,16 @@ func (s *Service) Detail(ctx context.Context, projectID, actorID string) (Projec
 	if permissionOf(record, actorID) == domain.PermNone {
 		return ProjectRecord{}, notFound()
 	}
-	return record, nil
+	return s.decorate(record, actorID, s.businessDay()), nil
 }
 
 // Access 返回 actor 对项目的权限，供其他模块（tasks）在编排时复用。
 //
 // 这样任务模块不需要自己复制一遍"项目成员 / 组内共享 / 归档只读"的判定。
 func (s *Service) Access(ctx context.Context, projectID, actorID string) (ProjectRecord, domain.Permission, error) {
-	record, err := s.repo.FindProjectForUser(ctx, projectID, actorID, s.today(ctx, actorID))
+	// Access callers consume permissions and project write state. They may
+	// already hold the only connection while committing an attachment.
+	record, err := s.repo.FindProjectForUser(ctx, projectID, actorID, domain.DayOf(s.clk.Now()))
 	if err != nil {
 		return ProjectRecord{}, domain.PermNone, err
 	}
@@ -292,6 +313,7 @@ type ListInput struct {
 	ActorID         string
 	GroupID         *string
 	Status          *string
+	Kind            *string
 	OwnerID         *string
 	Name            *string
 	IncludeArchived bool
@@ -309,6 +331,9 @@ func (s *Service) List(ctx context.Context, in ListInput) (Page[ProjectRecord], 
 	if in.Status != nil && !validProjectStatus(*in.Status) {
 		return Page[ProjectRecord]{}, domain.ErrInvalidRequest.
 			WithField("status", "项目状态取值非法")
+	}
+	if in.Kind != nil && !domain.IsProjectKind(*in.Kind) {
+		return Page[ProjectRecord]{}, domain.ErrInvalidRequest.WithField("kind", "项目类型取值非法")
 	}
 	if in.OwnerID != nil && !idgen.IsUUID(*in.OwnerID) {
 		return Page[ProjectRecord]{}, domain.ErrInvalidRequest.
@@ -329,6 +354,7 @@ func (s *Service) List(ctx context.Context, in ListInput) (Page[ProjectRecord], 
 		UserID:          in.ActorID,
 		GroupID:         in.GroupID,
 		Status:          in.Status,
+		Kind:            in.Kind,
 		OwnerID:         in.OwnerID,
 		Name:            in.Name,
 		IncludeArchived: in.IncludeArchived,
@@ -343,6 +369,10 @@ func (s *Service) List(ctx context.Context, in ListInput) (Page[ProjectRecord], 
 		orderClause, pagination.Limit(), pagination.Offset())
 	if err != nil {
 		return Page[ProjectRecord]{}, err
+	}
+	businessDay := s.businessDay()
+	for i := range records {
+		records[i] = s.decorate(records[i], in.ActorID, businessDay)
 	}
 	return Page[ProjectRecord]{Items: records, Total: total, Page: pagination}, nil
 }
@@ -359,6 +389,7 @@ type UpdateInput struct {
 	Visibility      *string
 	StartDate       *time.Time
 	EndDate         *time.Time
+	EndDateSet      bool
 	Color           *string
 	ColorSet        bool
 	ExpectedUpdated time.Time
@@ -370,15 +401,12 @@ type UpdateInput struct {
 // 但**不能**修改项目共享权限）。系统管理员可改。
 //
 // 归档项目只读：早期实现此处有缺陷，可继续修改归档项目。
-func (s *Service) Update(ctx context.Context, actor domain.User, in UpdateInput) (ProjectRecord, error) {
+func (s *Service) Update(ctx context.Context, in UpdateInput) (ProjectRecord, error) {
 	if in.Progress != nil {
 		if err := domain.ValidateProgress(*in.Progress); err != nil {
 			return ProjectRecord{}, err
 		}
-		if in.Status == nil {
-			value := domain.ProgressStatus(*in.Progress)
-			in.Status = &value
-		}
+
 	}
 
 	normalized, fields := domain.NormalizeProjectUpdate(domain.ProjectUpdateInput{
@@ -397,44 +425,11 @@ func (s *Service) Update(ctx context.Context, actor domain.User, in UpdateInput)
 	if len(fields) > 0 {
 		return ProjectRecord{}, domain.ErrValidation.WithFields(fields)
 	}
-	// 自检：归一化不得丢失调用方提供的字段。
-	// 这类"字段被静默吞掉"的缺陷不会触发编译错误，只能靠断言拦住。
-	assertNotDropped("start_date", in.StartDate != nil, normalized.StartDate != nil)
-	assertNotDropped("end_date", in.EndDate != nil, normalized.EndDate != nil)
-
-	current, err := s.repo.FindProjectForUser(ctx, in.ProjectID, in.ActorID, s.today(ctx, in.ActorID))
-	if err != nil {
-		return ProjectRecord{}, err
-	}
-	if !domain.CanManageProject(current.ToDomain(), actor, membershipOf(current)) {
-		return ProjectRecord{}, domain.ErrPermissionDenied
-	}
-
-	// 日期区间必须用"合并后的最终值"校验：
-	// 只改 end_date 时拿请求体里为空的 start_date 去比较会漏掉冲突。
-	start := current.StartDate
-	if normalized.StartDate != nil {
-		start = *normalized.StartDate
-	}
-	end := current.EndDate
-	if normalized.EndDate != nil {
-		end = *normalized.EndDate
-	}
-	if err := domain.ValidateProjectDateRange(start, end); err != nil {
-		var domainErr *domain.Error
-		if errors.As(err, &domainErr) {
-			return ProjectRecord{}, domainErr
-		}
-		return ProjectRecord{}, err
-	}
-
-	// 归档项目不可再编辑（除解除归档外）。
-	if current.ToDomain().IsReadOnly() && !isUnarchive(normalized.Status) {
-		return ProjectRecord{}, domain.ArchivedError()
-	}
-
 	updated, err := s.repo.UpdateProject(ctx, ProjectUpdateParams{
 		ID:              in.ProjectID,
+		ActorID:         in.ActorID,
+		Today:           s.today(ctx, in.ActorID),
+		BusinessDay:     s.businessDay(),
 		Progress:        in.Progress,
 		Name:            normalized.Name,
 		Description:     normalized.Description,
@@ -443,6 +438,7 @@ func (s *Service) Update(ctx context.Context, actor domain.User, in UpdateInput)
 		Visibility:      normalized.Visibility,
 		StartDate:       normalized.StartDate,
 		EndDate:         normalized.EndDate,
+		EndDateSet:      in.EndDateSet || in.EndDate != nil,
 		Color:           normalized.Color,
 		ColorSet:        in.ColorSet,
 		ExpectedUpdated: in.ExpectedUpdated,
@@ -459,7 +455,7 @@ func (s *Service) Update(ctx context.Context, actor domain.User, in UpdateInput)
 		slog.String("project_id", updated.ID),
 		slog.String("actor_id", in.ActorID),
 	)
-	return updated, nil
+	return s.decorate(updated, in.ActorID, s.businessDay()), nil
 }
 
 // ArchiveInput 是归档项目的用例输入。
@@ -473,20 +469,8 @@ type ArchiveInput struct {
 //
 // 需求文档 5.3 + 接口契约 4.5：owner 或管理员归档项目。
 // 归档后项目只读（由 domain.CanEditProjectTasks / IsReadOnly 保证）。
-func (s *Service) Archive(ctx context.Context, actor domain.User, in ArchiveInput) (ProjectRecord, error) {
-	current, err := s.repo.FindProjectForUser(ctx, in.ProjectID, in.ActorID, s.today(ctx, in.ActorID))
-	if err != nil {
-		return ProjectRecord{}, err
-	}
-	if !domain.CanManageProject(current.ToDomain(), actor, membershipOf(current)) {
-		return ProjectRecord{}, domain.ErrPermissionDenied
-	}
-	if current.ToDomain().IsArchived() {
-		return ProjectRecord{}, domain.ErrConflict.
-			WithField("project_id", "项目已归档")
-	}
-
-	archived, err := s.repo.ArchiveProject(ctx, in.ProjectID, in.ExpectedUpdated, s.clk.Now(),
+func (s *Service) Archive(ctx context.Context, in ArchiveInput) (ProjectRecord, error) {
+	archived, err := s.repo.ArchiveProject(ctx, in.ProjectID, in.ActorID, s.today(ctx, in.ActorID), in.ExpectedUpdated, s.clk.Now(),
 		s.auditWith(in.ActorID, domain.AuditActionArchived, in.ProjectID, nil))
 	if err != nil {
 		return ProjectRecord{}, err
@@ -496,7 +480,7 @@ func (s *Service) Archive(ctx context.Context, actor domain.User, in ArchiveInpu
 		slog.String("project_id", archived.ID),
 		slog.String("actor_id", in.ActorID),
 	)
-	return archived, nil
+	return s.decorate(archived, in.ActorID, s.businessDay()), nil
 }
 
 // MemberListInput 是查询项目成员的输入。
@@ -785,7 +769,24 @@ func (s *Service) today(ctx context.Context, actorID string) time.Time {
 }
 
 // permissionOf 计算 actor 对项目记录的权限。
+func (s *Service) businessDay() time.Time {
+	return domain.ProjectDay(s.clk.Now(), s.businessLocation)
+}
+
+func (s *Service) decorate(record ProjectRecord, actorID string, businessDay time.Time) ProjectRecord {
+	project := record.ToDomain()
+	permission := permissionOf(record, actorID)
+	record.IsOverdue = project.IsOverdue(businessDay)
+	record.CanUploadAttachment = domain.CanWriteAttachment(permission, project.IsReadOnly())
+	record.CanCreateTask = domain.CanEditProjectTasks(project, permission)
+	record.AutoArchiveEnabled = s.autoArchiveEnabled
+	return record
+}
+
 func permissionOf(record ProjectRecord, actorID string) domain.Permission {
+	if !record.ActorActive {
+		return domain.PermNone
+	}
 	var groupMembership *domain.GroupMember
 	if record.GroupMembership != nil {
 		member := record.GroupMembership.ToDomain()
@@ -830,11 +831,6 @@ func validProjectStatus(status string) bool {
 	return false
 }
 
-// isUnarchive 报告目标状态是否为"解除归档"。
-func isUnarchive(status *string) bool {
-	return status != nil && *status != domain.ProjectStatusArchived
-}
-
 // descriptionForValidation 在未显式提供描述时返回 nil。
 func descriptionForValidation(description *string, set bool) *string {
 	if !set {
@@ -855,20 +851,5 @@ func isNotFound(err error) bool {
 		return true
 	default:
 		return false
-	}
-}
-
-// assertNotDropped 断言归一化步骤没有静默丢弃调用方提供的字段。
-//
-// 为什么需要它：字段校验/归一化函数接收的是"部分字段"的结构体，
-// 如果调用方漏传某个字段，归一化会把它当成"未提供"并返回 nil，
-// 于是更新请求被静默忽略——没有报错、没有 5xx，只有一个字段没生效。
-// 这类缺陷无法靠编译期发现，只能靠显式断言拦住。
-//
-// panic 是刻意的：它只可能在开发/测试期被触发（属于编程错误），
-// 生产环境不会因为用户输入而进入该分支。
-func assertNotDropped(field string, provided, survived bool) {
-	if provided && !survived {
-		panic("projects: 归一化丢弃了已提供的字段 " + field + "，请检查 NormalizeProjectUpdate 的调用参数")
 	}
 }

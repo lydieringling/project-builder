@@ -179,12 +179,13 @@ func TestTaskPermission(t *testing.T) {
 		task              Task
 		project           Project
 		projectPermission Permission
+		projectMember     bool
 		want              Permission
 	}{
 		{name: "项目持有者可管理任务", task: unshared,
 			project: activeProject(ProjectVisibilityPrivate), projectPermission: PermManage, want: PermManage},
 		{name: "项目成员可写任务", task: unshared,
-			project: activeProject(ProjectVisibilityPrivate), projectPermission: PermWrite, want: PermWrite},
+			project: activeProject(ProjectVisibilityGroupEditable), projectPermission: PermWrite, projectMember: true, want: PermWrite},
 		{name: "无项目权限则无任务权限", task: shared,
 			project: activeProject(ProjectVisibilityGroupEditable), projectPermission: PermNone, want: PermNone},
 		{name: "组内可编辑可写已共享任务", task: shared,
@@ -203,7 +204,7 @@ func TestTaskPermission(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := TaskPermission(tc.task, tc.project, tc.projectPermission); got != tc.want {
+			if got := TaskPermission(tc.task, tc.project, tc.projectPermission, tc.projectMember); got != tc.want {
 				t.Fatalf("TaskPermission = %v，期望 %v", got, tc.want)
 			}
 		})

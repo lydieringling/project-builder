@@ -39,9 +39,11 @@ import EditCalendarOutlinedIcon from '@mui/icons-material/EditCalendarOutlined';
 import type { GanttEditController } from '@/hooks/useGanttEdit';
 import GanttTaskBar from './GanttTaskBar';
 import { canEditProgress } from './ganttEditModel';
+import { projectStatusMeta } from '@/components/project/projectMeta';
 
 export interface GanttChartProps {
   rows: GanttRow[];
+  timelineRows?: GanttRow[];
   edit: GanttEditController;
   scale: GanttScale;
   /** 左侧第一列表头：项目视图为"项目 / 任务"，成员视图为"成员 / 任务" */
@@ -148,6 +150,7 @@ function TaskRowLabel({ row, collapsed, onToggle, onOpenTask, edit }: TaskRowLab
 
 export default function GanttChart({
   rows,
+  timelineRows = rows,
   edit,
   scale,
   labelHeader,
@@ -176,10 +179,10 @@ export default function GanttChart({
   }, [measure, rows.length]);
   const priorWindow = React.useRef<{ start: string; scale: GanttScale } | null>(null);
 
-  const window = React.useMemo(() => {
-    const dates = rows.flatMap(rowDates);
-    return buildGanttWindow(dates, scale, today);
-  }, [rows, scale, today]);
+  const window = React.useMemo(
+    () => buildGanttWindow(timelineRows.flatMap(rowDates), scale, today),
+    [timelineRows, scale, today],
+  );
 
   const windowKey = `${window.start.format('YYYY-MM-DD')}:${window.end.format('YYYY-MM-DD')}:${scale}`;
 
@@ -284,6 +287,7 @@ export default function GanttChart({
           </Box>
 
           <Box
+            data-gantt-axis
             sx={{
               width: window.width,
               flexShrink: 0,
@@ -382,6 +386,7 @@ export default function GanttChart({
 
         {rows.map((row) => {
           const isGroup = isProjectGanttRow(row) || isMemberGanttRow(row);
+          const spansPlot = isProjectGanttRow(row) && row.project.end_date === null;
           const collapsed = collapsedIds.has(row.id);
           return (
             <Box
@@ -454,12 +459,14 @@ export default function GanttChart({
                         '&:focus-visible': { outline: '2px solid', outlineColor: 'warning.main' },
                       }}
                     >
-                      <Typography variant="body2" noWrap sx={{ fontWeight: 600 }}>
+                      <Typography variant="body2" noWrap sx={{ fontWeight: 600 }}
+                        title={row.project.kind === 'open_ended' ? `${row.project.name} · 开始 ${row.project.start_date}` : row.project.name}>
                         {row.project.name}
                       </Typography>
                     </Box>
-                    <Typography variant="caption" color="text.secondary" sx={{ ml: 0.5 }}>
-                      {row.project.progress}%
+                    <Typography variant="caption" color="text.secondary" sx={{ ml: 0.5, flexShrink: 0 }}>
+                      {row.project.kind === 'open_ended'
+                        ? `无期限 · ${projectStatusMeta(row.project.status).label}` : `${row.project.progress}%`}
                     </Typography>
                     {onOpenProject ? (
                       <Tooltip title="打开项目详情">
@@ -469,7 +476,7 @@ export default function GanttChart({
                           onClick={() => onOpenProject(row.project.id)}
                           sx={{ p: 0.25, ml: 0.25 }}
                         >
-                          <OpenInNewIcon sx={{ fontSize: 16 }} />
+                          <OpenInNewIcon fontSize="small" />
                         </IconButton>
                       </Tooltip>
                     ) : null}
@@ -546,9 +553,11 @@ export default function GanttChart({
                 sx={{
                   width: window.width,
                   flexShrink: 0,
+                  flexGrow: spansPlot ? 1 : 0,
                   position: 'relative',
-                  backgroundImage: `linear-gradient(to right, ${theme.palette.divider} 1px, transparent 1px)`,
-                  backgroundSize: `${gridSize}px 100%`,
+                  backgroundImage: `repeating-linear-gradient(to right, ${theme.palette.divider} 0 1px, transparent 1px ${gridSize}px)`,
+                  backgroundSize: `${window.width}px 100%`,
+                  backgroundRepeat: 'no-repeat',
                 }}
               >
                 {todayLeft !== null ? (
@@ -568,29 +577,31 @@ export default function GanttChart({
 
                 {isProjectGanttRow(row)
                   ? (() => {
-                      const geometry = barGeometry(
-                        row.project.start_date,
-                        row.project.end_date,
-                        window,
-                      );
-                      if (!geometry.visible) {
+                      const project = row.project;
+                      const color = project.color ?? theme.palette.primary.main;
+                      const start = formatNaturalDate(project.start_date);
+                      const geometry = project.end_date
+                        ? barGeometry(project.start_date, project.end_date, window)
+                        : null;
+                      if (geometry && !geometry.visible) {
                         return null;
                       }
-                      const color = row.project.color ?? theme.palette.primary.main;
+                      const label = project.end_date ? project.name : `${project.name} · 无期限`;
+                      const title = project.end_date
+                        ? `${project.name} · ${start} ~ ${formatNaturalDate(project.end_date)}`
+                        : `${label} · 开始 ${start} · ${projectStatusMeta(project.status).label}`;
                       return (
-                        <Tooltip
-                          title={`${row.project.name}：${formatNaturalDate(row.project.start_date)} ~ ${formatNaturalDate(row.project.end_date)}`}
-                        >
+                        <Tooltip title={title} describeChild>
                           <Box
                             component={onOpenProject ? 'button' : 'div'}
                             type={onOpenProject ? 'button' : undefined}
-                            aria-label={onOpenProject ? `打开项目 ${row.project.name}` : undefined}
-                            onClick={() => onOpenProject?.(row.project.id)}
+                            aria-label={onOpenProject ? `打开项目 ${project.name}` : undefined}
+                            onClick={() => onOpenProject?.(project.id)}
                             sx={{
                               position: 'absolute',
-                              left: geometry.left,
+                              left: geometry?.left ?? 0,
                               top: 14,
-                              width: geometry.width,
+                              width: geometry?.width ?? '100%',
                               height: 14,
                               borderRadius: 7,
                               border: 0,
@@ -602,7 +613,7 @@ export default function GanttChart({
                               alignItems: 'center',
                             }}
                           >
-                            {geometry.width >= 120 ? (
+                            {!geometry || geometry.width >= 120 ? (
                               <Typography
                                 variant="caption"
                                 noWrap
@@ -613,7 +624,7 @@ export default function GanttChart({
                                   lineHeight: 1,
                                 }}
                               >
-                                {row.project.name}
+                                {label}
                               </Typography>
                             ) : null}
                           </Box>

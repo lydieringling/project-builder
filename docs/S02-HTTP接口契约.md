@@ -13,7 +13,7 @@
   两者冲突时：**约定**以本文档为准，**字段与结构**以 api/ 的实测为准，冲突即缺陷、应修文档。
 - 容易做错的契约加强项在 §5 汇总（"项"列写 `A0x` 表示该条对应 api/ 里的域文档）。
 
-> 当前基线（2026-11-06）：74 业务 / 78 总端点、迁移 head 13。包含 P05 工作组创建申请与管理员审核；普通用户直接建组权限已收紧。当前能力与文档入口见 [文档总览](README.md)，字段与错误码以本文和 A01–A11 为准。
+> 当前工作区基线（2026-12-04）为 74 个业务端点和 4 个健康端点，迁移版本为 15。字段和错误码以本文及 A01–A11 为准。 [文档总览](README.md)
 
 ## 2. 公共约定
 
@@ -231,11 +231,13 @@ RETURNING id, updated_at;
 | --- | --- | --- |
 | `overdue_task_count` | Project | `end_date < 今天` 且状态为 `not_started` / `in_progress` 的任务数 |
 | `is_overdue` | Task | 同上，按用户时区计算"今天" |
+| `is_overdue` | Project / PlanProject | 有期限、无任务且活动状态为未开始或进行中的项目，结束日早于业务日时为真 |
+| `owner` / `can_upload_attachment` | 项目相关投影 / 项目与任务详情 | 当前持有者的可见信息，以及当前目标的只读上传能力 |
 | `membership_role` / `membership_status` | Group / Project / Task | 当前请求者在该对象中的成员角色；非成员时为 `null` |
 
-`Project.status/progress` 与 `Task.status/progress` 是持久化有效值：无任务项目/叶子任务可手工维护，有下级时按 S01 §5.4.1 自动汇总。`has_tasks`（项目）、`has_children`（任务和计划任务）为持久化结构标志，只读，未删除但已取消的下级仍计入结构判定；`precise_progress` 仅内部保存，不对外返回。
+项目状态在有任务时由完整任务树汇总，无任务时可手工维护和按业务日自动开始。有期限项目及任务的 `progress` 是持久化有效值，无期限项目的 `progress` 和 `end_date` 为 `null`。`has_tasks`（项目）、`has_children`（任务和计划任务）为持久化只读结构标志，未删除但已取消的下级仍计入结构判定。`precise_progress` 为内部字段。详细规则见 S01 §5.4.1。
 
-非叶子任务或有任务项目的普通状态/进度写入返回 `422 validation_error`，当前 `fields.progress` 说明原因（即使只提供 status）。项目解除归档是管理例外：复用 `PATCH /projects/{id}`，只提交非 archived 的 status 与 expected_updated_at，不能捆绑其他编辑，详见 A04。
+非叶子任务或有任务项目的普通状态/进度写入返回 `422 validation_error`。无期限项目提交手工状态时用 `fields.status` 报告汇总约束，提交百分比时用 `fields.progress`。有期限项目和非叶子任务继续用 `fields.progress` 报告汇总约束。项目解除归档复用 `PATCH /projects/{id}`，请求仅包含非 `archived` 的 `status` 与 `expected_updated_at`。详见 A04。
 
 任务变更、祖先与项目汇总在同一事务中提交，读取不写库。相关祖先/项目的 `updated_at` 也可能推进，祖先 `updated_by` 记录触发汇总的用户；旧版本保存可能返回 409，客户端需刷新对象。状态筛选、排序、total 和分页均基于最终有效状态，不能仅在前端列表中重算。
 

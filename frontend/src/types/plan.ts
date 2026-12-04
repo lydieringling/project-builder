@@ -5,7 +5,7 @@
  * 它们返回 `Project` / `Task`（字段集合与 `PlanProject` / `PlanTask` 并不相同）。
  */
 
-import type { ProjectStatus, ProjectVisibility } from './project';
+import type { ProjectKind, ProjectOwner, ProjectStatus, ProjectVisibility } from './project';
 import type { TaskPriority, TaskStatus } from './task';
 
 export type PlanRole = 'owner' | 'member' | null;
@@ -18,18 +18,23 @@ export interface PlanProject {
   readonly status: ProjectStatus;
   readonly visibility: ProjectVisibility;
   readonly start_date: string;
-  readonly end_date: string;
+  readonly end_date: string | null;
+  readonly kind: ProjectKind;
   readonly color: string | null;
   readonly archived_at: string | null;
   /** = `status === 'archived' || archived_at !== null` */
   readonly is_archived: boolean;
   readonly is_read_only: boolean;
   readonly owner_id: string | null;
+  readonly owner: ProjectOwner | null;
+  readonly is_overdue: boolean;
+  readonly open_task_count: number;
+  readonly milestone_count: number;
   /** 计划视图里的 `membership_role` 别名，仅用于展示 */
   readonly my_role: PlanRole;
   /** **本视图内可见**的任务数（可能小于项目详情口径） */
   readonly task_count: number;
-  readonly progress: number;
+  readonly progress: number | null;
   readonly overdue_task_count: number;
   readonly updated_at: string;
 }
@@ -74,6 +79,7 @@ export interface PlanSummary {
   readonly in_progress_task_count: number;
   readonly overdue_task_count: number;
   readonly overall_progress: number;
+  readonly progress_project_count: number;
 }
 
 export interface PlanViewPayload {
@@ -106,6 +112,7 @@ export interface PlanViewQuery {
   task_owner_id?: string;
   task_member_id?: string;
   project_status?: ProjectStatus;
+  project_kind?: ProjectKind;
   task_status?: TaskStatus;
   priority?: TaskPriority;
   /** `YYYY-MM-DD`，含端点 */

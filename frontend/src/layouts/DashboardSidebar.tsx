@@ -52,9 +52,6 @@ export default function DashboardSidebar({
 
   const { pathname, search } = useLocation();
   const isStatisticsRoute = pathname === '/statistics' || pathname.startsWith('/statistics/');
-  const statisticsParams = new URLSearchParams(isStatisticsRoute ? search : '');
-  statisticsParams.delete('page'); statisticsParams.delete('tab');
-  const statisticsSearch = statisticsParams.size ? `?${statisticsParams}` : '';
 
   // 操作记录与管理入口只对系统管理员显示；真正的守卫在 router/guards.tsx 的 RequireAdmin
   const isAdmin = useAuthStore((state) => state.user?.system_role === 'admin');
@@ -278,9 +275,9 @@ export default function DashboardSidebar({
               nestedNavigation={
                 <List dense sx={{ padding: 0, my: 0.5, pl: mini ? 0 : 2, minWidth: 220 }}>
                   <DashboardSidebarPageItem id="statistics-overview" title="数据概览" icon={<PieChartIcon />}
-                    href={`/statistics/overview${statisticsSearch}`} selected={pathname === '/statistics/overview'} />
+                    href="/statistics/overview" selected={pathname === '/statistics/overview'} />
                   <DashboardSidebarPageItem id="statistics-reports" title="周期汇报" icon={<AnalyticsIcon />}
-                    href={`/statistics/reports${statisticsSearch}`} selected={pathname === '/statistics/reports'} />
+                    href="/statistics/reports" selected={pathname === '/statistics/reports'} />
                 </List>
               }
             />
