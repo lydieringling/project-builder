@@ -61,6 +61,7 @@ export interface TaskDetailDrawerProps {
   canEdit?: boolean;
   /** 任务数据变化后通知调用方（刷新任务列表） */
   onChanged?: () => void;
+  layout?: 'below-header' | 'viewport';
   onClose: () => void;
 }
 
@@ -83,6 +84,7 @@ export default function TaskDetailDrawer({
   taskId,
   canEdit: knownCanEdit,
   onChanged,
+  layout = 'below-header',
   onClose,
 }: TaskDetailDrawerProps) {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -204,20 +206,22 @@ export default function TaskDetailDrawer({
 
   const statusMeta = taskStatusMeta(task?.status);
   const priorityMeta = taskPriorityMeta(task?.priority);
+  const fillsViewport = layout === 'viewport';
 
   return (
     <Drawer
       anchor="right"
       open={taskId !== null}
       onClose={onClose}
+      sx={fillsViewport ? { zIndex: (theme) => theme.zIndex.modal } : undefined}
       slotProps={{
         paper: {
           sx: {
             width: { xs: '100%', sm: 640, md: 720 },
             maxWidth: '100vw',
-            // 与审计详情抽屉一致：绝对定位的 AppBar 会盖住从视口顶部开始的抽屉
-            top: { xs: 56, sm: 64 },
-            height: { xs: 'calc(100% - 56px)', sm: 'calc(100% - 64px)' },
+            // 普通页面为 AppBar 留空，模态框上方的抽屉覆盖完整视口。
+            top: fillsViewport ? 0 : { xs: 56, sm: 64 },
+            height: fillsViewport ? '100%' : { xs: 'calc(100% - 56px)', sm: 'calc(100% - 64px)' },
           },
         },
       }}

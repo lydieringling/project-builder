@@ -19,7 +19,8 @@ export const API_BASE = RAW_BASE.replace(/\/+$/, '');
 
 export type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'DELETE';
 
-export type QueryValue = string | number | boolean | null | undefined;
+type QueryScalar = string | number | boolean | null | undefined;
+export type QueryValue = QueryScalar | readonly QueryScalar[];
 
 export interface ApiErrorInit {
   status: number;
@@ -109,11 +110,11 @@ export function buildQueryString(query?: Record<string, QueryValue>): string {
   }
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(query)) {
-    // 空串按"未提供"处理：计划视图等端点对未知/非法参数一律 400
-    if (value === undefined || value === null || value === '') {
-      continue;
+    for (const item of Array.isArray(value) ? value : [value]) {
+      if (item !== undefined && item !== null && item !== '') {
+        params.append(key, String(item));
+      }
     }
-    params.append(key, String(value));
   }
   const serialized = params.toString();
   return serialized ? `?${serialized}` : '';

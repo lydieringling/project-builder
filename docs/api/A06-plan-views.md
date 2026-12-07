@@ -54,10 +54,10 @@
 | `project_owner_id` | uuid | 无 | 合法 UUID | 按**项目**持有者筛选 |
 | `task_owner_id` | uuid | 无 | 合法 UUID | 按**任务**持有者筛选 |
 | `task_member_id` | uuid | 无 | 合法 UUID | 按**任务成员**筛选（含持有者） |
-| `project_kind` | enum | 无 | `scheduled` / `open_ended` | 项目类型筛选，同时作用于任务侧 |
-| `project_status` | enum | 无 | `not_started` / `in_progress` / `paused` / `completed` / `archived` / `cancelled` | 项目状态筛选；**同时作用于任务侧**（任务的可见性受其项目约束） |
-| `task_status` | enum | 无 | `not_started` / `in_progress` / `completed` / `cancelled` | 任务状态筛选 |
-| `priority` | integer | 无 | `0`–`3`（`0` 低 / `1` 普通 / `2` 高 / `3` 紧急） | 任务优先级筛选 |
+| `project_kind` | enum，可重复 | 无 | `scheduled` / `open_ended` | 匹配任一项目类型，同时作用于任务侧 |
+| `project_status` | enum，可重复 | 无 | `not_started` / `in_progress` / `paused` / `completed` / `archived` / `cancelled` | 匹配任一项目状态，同时作用于任务侧 |
+| `task_status` | enum，可重复 | 无 | `not_started` / `in_progress` / `completed` / `cancelled` | 匹配任一任务状态 |
+| `priority` | integer，可重复 | 无 | `0`–`3`（`0` 低 / `1` 普通 / `2` 高 / `3` 紧急） | 匹配任一任务优先级 |
 | `due_from` | date | 无 | `YYYY-MM-DD` | 按**任务结束日期**筛选的下界（**含端点**） |
 | `due_to` | date | 无 | `YYYY-MM-DD` | 按**任务结束日期**筛选的上界（**含端点**）；早于 `due_from` 返回 `400 invalid_date_range` |
 | `overdue` | boolean | 无 | `true` / `false` | 为真时只返回逾期任务（`end_date < 今天` 且状态为 `not_started` / `in_progress`）；**`false` 等价于不筛选**（不会把非逾期任务筛出来） |
@@ -65,6 +65,12 @@
 
 > **参数命名刻意消歧**：`project_*` 前缀指项目，`task_*` 前缀指任务；不使用含义模糊的 `owner_id` / `status`。
 > **未知查询参数一律拒绝**（`400 invalid_request`，`fields` 中指出参数名并给出可用参数清单）。
+
+多选使用同名参数重复传值。单值用法继续有效。服务端忽略空值，校验每个非空值，任一非法值会以参数名返回 `400 invalid_request`。同一参数的有效值取并集，不同参数同时匹配。筛选归档项目时同时传 `include_archived=true`。
+
+```http
+GET /api/v1/plan-views/personal?project_status=in_progress&project_status=paused&priority=0&priority=3
+```
 
 **请求体**（无则写“无请求体”）：无请求体（三个端点都是 `GET`）。
 
@@ -230,7 +236,7 @@
 | 状态码 | `error.code` | 触发条件 |
 | --- | --- | --- |
 | `401` | `authentication_required` | 未登录或会话失效 |
-| `400` | `invalid_request` | 未知查询参数（`fields.<参数名>`，并给出可用清单）；非法 UUID；非法状态枚举；非法优先级；非法布尔值；非法日期格式（不是 `YYYY-MM-DD`） |
+| `400` | `invalid_request` | 未知查询参数（`fields.<参数名>`，并给出可用清单）；非法 UUID；非法类型、状态或优先级；非法布尔值；非法日期格式（不是 `YYYY-MM-DD`） |
 | `400` | `invalid_date_range` | `due_from` 晚于 `due_to`（`fields.due_from`、`fields.due_to`） |
 
 **备注**：
@@ -250,7 +256,7 @@
 | --- | --- | --- |
 | `group_id` | UUID | 工作组 id；不是合法 UUID 返回 `400 invalid_request`（`fields.group_id`），不交给数据库 |
 
-查询参数与个人计划使用同一套 12 个字段及校验，限定于当前工作组。
+查询参数与个人计划使用同一套 12 个字段、多选规则及校验，限定于当前工作组。
 
 | 参数 | 类型 | 默认 | 约束 | 说明 |
 | --- | --- | --- | --- | --- |
@@ -361,7 +367,7 @@
 | 状态码 | `error.code` | 触发条件 |
 | --- | --- | --- |
 | `401` | `authentication_required` | 未登录或会话失效 |
-| `400` | `invalid_request` | `group_id` 不是合法 UUID；未知查询参数；非法 UUID / 状态 / 优先级 / 布尔值 / 日期格式 |
+| `400` | `invalid_request` | `group_id` 不是合法 UUID；未知查询参数；非法 UUID / 类型 / 状态 / 优先级 / 布尔值 / 日期格式 |
 | `400` | `invalid_date_range` | `due_from` 晚于 `due_to` |
 | `404` | `group_not_found` | 工作组不存在，或请求者不是该组的活跃成员（系统管理员不受此限） |
 

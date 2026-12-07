@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strconv"
 	"time"
 
@@ -314,6 +315,8 @@ type ListInput struct {
 	GroupID         *string
 	Status          *string
 	Kind            *string
+	Statuses        []string
+	Kinds           []string
 	OwnerID         *string
 	Name            *string
 	IncludeArchived bool
@@ -335,6 +338,23 @@ func (s *Service) List(ctx context.Context, in ListInput) (Page[ProjectRecord], 
 	if in.Kind != nil && !domain.IsProjectKind(*in.Kind) {
 		return Page[ProjectRecord]{}, domain.ErrInvalidRequest.WithField("kind", "项目类型取值非法")
 	}
+	for _, status := range in.Statuses {
+		if !validProjectStatus(status) {
+			return Page[ProjectRecord]{}, domain.ErrInvalidRequest.WithField("statuses", "项目状态取值非法")
+		}
+	}
+	for _, kind := range in.Kinds {
+		if !domain.IsProjectKind(kind) {
+			return Page[ProjectRecord]{}, domain.ErrInvalidRequest.WithField("kinds", "项目类型取值非法")
+		}
+	}
+	statuses, kinds := in.Statuses, in.Kinds
+	if in.Status != nil {
+		statuses = append(slices.Clone(statuses), *in.Status)
+	}
+	if in.Kind != nil {
+		kinds = append(slices.Clone(kinds), *in.Kind)
+	}
 	if in.OwnerID != nil && !idgen.IsUUID(*in.OwnerID) {
 		return Page[ProjectRecord]{}, domain.ErrInvalidRequest.
 			WithField("owner_id", "必须是合法的 UUID 字符串")
@@ -353,8 +373,8 @@ func (s *Service) List(ctx context.Context, in ListInput) (Page[ProjectRecord], 
 	filter := ListFilter{
 		UserID:          in.ActorID,
 		GroupID:         in.GroupID,
-		Status:          in.Status,
-		Kind:            in.Kind,
+		Statuses:        statuses,
+		Kinds:           kinds,
 		OwnerID:         in.OwnerID,
 		Name:            in.Name,
 		IncludeArchived: in.IncludeArchived,

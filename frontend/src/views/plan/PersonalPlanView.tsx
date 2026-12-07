@@ -15,7 +15,6 @@ import * as React from 'react';
 import Alert from '@mui/material/Alert';
 import Button from '@mui/material/Button';
 import RefreshIcon from '@mui/icons-material/Refresh';
-import RestartAltIcon from '@mui/icons-material/RestartAlt';
 import Divider from '@mui/material/Divider';
 import Stack from '@mui/material/Stack';
 import { Link as RouterLink, useNavigate, useSearchParams } from 'react-router';
@@ -35,7 +34,7 @@ export default function PersonalPlanView() {
   const currentUserId = useAuthStore((state) => state.user?.id ?? null);
   const userTimeZone = useAuthStore((state) => state.user?.timezone);
 
-  const { form, query, updateFilters, resetFilters, clearProject, dateResetKey } = usePlanFilters(currentUserId, 'personal');
+  const { form, query, activeCount, updateFilters, resetFilters, clearProject, dateResetKey } = usePlanFilters(currentUserId, 'personal');
 
   const { payload, loading, error, projectOptions, projectOptionsReady, reload } = usePlanView({
     groupId: null,
@@ -76,14 +75,9 @@ export default function PersonalPlanView() {
         { title: '个人计划' },
       ]}
       actions={
-        <>
-          <Button variant="contained" startIcon={<RestartAltIcon />} onClick={() => resetFilters()}>
-            重置
-          </Button>
-          <Button variant="outlined" startIcon={<RefreshIcon />} onClick={reload} disabled={loading}>
-            刷新
-          </Button>
-        </>
+        <Button variant="outlined" startIcon={<RefreshIcon />} onClick={reload} disabled={loading}>
+          刷新
+        </Button>
       }
     >
       <Stack spacing={2}>
@@ -97,6 +91,8 @@ export default function PersonalPlanView() {
         <PlanFilters
           value={form}
           onChange={updateFilters}
+          onReset={resetFilters}
+          activeCount={activeCount}
           dateResetKey={dateResetKey}
           projectOptions={projectOptions}
         />
@@ -127,7 +123,8 @@ export default function PersonalPlanView() {
             onOpenProject={(projectId) => navigate(`/projects/${projectId}`)}
             emptyHint={error ? '个人计划暂不可用。' : query.overdue
               ? '当前筛选下没有逾期任务。'
-              : '你还没有参与任何项目（个人计划只包含你是项目成员的项目）。'}
+              : activeCount > 0 ? '当前筛选下没有匹配的项目或任务。'
+                : '你还没有参与任何项目（个人计划只包含你是项目成员的项目）。'}
           />
         </PlanTableSection>
       </Stack>

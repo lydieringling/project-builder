@@ -3,6 +3,7 @@ package planviews
 import (
 	"errors"
 	"log/slog"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -453,22 +454,18 @@ func parseFilter(c *gin.Context, allowed []string) (Filter, error) {
 		filter.Project.IncludeArchived = *includeArchived
 	}
 
-	if value := c.Query("project_kind"); value != "" {
-		filter.Project.Kind = &value
-	}
-	if value := c.Query("project_status"); value != "" {
-		filter.Project.Status = &value
-	}
-	if value := c.Query("task_status"); value != "" {
-		filter.Task.Status = &value
-	}
-	if value := c.Query("priority"); value != "" {
+	query := c.Request.URL.Query()
+	isEmpty := func(value string) bool { return value == "" }
+	filter.Project.Kinds = slices.DeleteFunc(query["project_kind"], isEmpty)
+	filter.Project.Statuses = slices.DeleteFunc(query["project_status"], isEmpty)
+	filter.Task.Statuses = slices.DeleteFunc(query["task_status"], isEmpty)
+	for _, value := range slices.DeleteFunc(query["priority"], isEmpty) {
 		parsed, err := strconv.Atoi(value)
 		if err != nil {
 			fields["priority"] = "优先级必须是整数"
-		} else {
-			filter.Task.Priority = &parsed
+			break
 		}
+		filter.Task.Priorities = append(filter.Task.Priorities, parsed)
 	}
 
 	if len(fields) > 0 {

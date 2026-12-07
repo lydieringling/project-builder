@@ -208,9 +208,9 @@ type Scope struct {
 
 // ProjectFilter 是项目侧的机械筛选。
 type ProjectFilter struct {
-	Kind      *string
+	Kinds     []string
 	ProjectID *string
-	Status    *string
+	Statuses  []string
 	OwnerID   *string
 	// IncludeArchived 为真时把归档项目一并纳入。
 	// 默认排除：需求文档 5.3 要求归档项目默认不出现在活动列表中。
@@ -222,9 +222,9 @@ type ProjectFilter struct {
 // 每个成员条件都会生成**独立的 EXISTS 子查询**，绝不与彼此或与当前用户的成员关系
 // 共用 JOIN：共用 JOIN 正是"组合筛选恒为空"的历史缺陷（backend/docs/B01 5.3）。
 type TaskFilter struct {
-	ProjectID *string
-	Status    *string
-	Priority  *int
+	ProjectID  *string
+	Statuses   []string
+	Priorities []int
 	// OwnerID 筛选任务持有者；MemberID 筛选任务成员（含持有者）。
 	OwnerID  *string
 	MemberID *string
@@ -334,13 +334,13 @@ func appendProjectFilters(query string, args []any, filter ProjectFilter) (strin
 		args = append(args, *filter.ProjectID)
 		query += fmt.Sprintf(` AND p.id = $%d`, len(args))
 	}
-	if filter.Kind != nil {
-		args = append(args, *filter.Kind)
-		query += fmt.Sprintf(` AND p.kind = $%d`, len(args))
+	if len(filter.Kinds) > 0 {
+		args = append(args, filter.Kinds)
+		query += fmt.Sprintf(` AND p.kind = ANY($%d::text[])`, len(args))
 	}
-	if filter.Status != nil {
-		args = append(args, *filter.Status)
-		query += fmt.Sprintf(` AND p.status = $%d`, len(args))
+	if len(filter.Statuses) > 0 {
+		args = append(args, filter.Statuses)
+		query += fmt.Sprintf(` AND p.status = ANY($%d::text[])`, len(args))
 	}
 	if filter.OwnerID != nil {
 		args = append(args, *filter.OwnerID)
@@ -572,13 +572,13 @@ func translateNotFound(err error, code domain.ErrorCode, message string) error {
 // 每个成员条件一个独立 EXISTS：owner 与 member 同时给出时，
 // 必须分别判定（可以命中同一个人的两条关系，也可以命中两个人）。
 func appendTaskFilters(query string, args []any, filter TaskFilter) (string, []any) {
-	if filter.Status != nil {
-		args = append(args, *filter.Status)
-		query += fmt.Sprintf(` AND t.status = $%d`, len(args))
+	if len(filter.Statuses) > 0 {
+		args = append(args, filter.Statuses)
+		query += fmt.Sprintf(` AND t.status = ANY($%d::text[])`, len(args))
 	}
-	if filter.Priority != nil {
-		args = append(args, *filter.Priority)
-		query += fmt.Sprintf(` AND t.priority = $%d`, len(args))
+	if len(filter.Priorities) > 0 {
+		args = append(args, filter.Priorities)
+		query += fmt.Sprintf(` AND t.priority = ANY($%d::integer[])`, len(args))
 	}
 	if filter.OwnerID != nil {
 		args = append(args, *filter.OwnerID)

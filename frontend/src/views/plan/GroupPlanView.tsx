@@ -15,7 +15,6 @@ import Alert from '@mui/material/Alert';
 import Button from '@mui/material/Button';
 import Divider from '@mui/material/Divider';
 import RefreshIcon from '@mui/icons-material/Refresh';
-import RestartAltIcon from '@mui/icons-material/RestartAlt';
 import MenuItem from '@mui/material/MenuItem';
 import Stack from '@mui/material/Stack';
 import TextField from '@mui/material/TextField';
@@ -57,7 +56,7 @@ export default function GroupPlanView() {
     }
   }, [groups.ready, groupFilter, currentGroupId]);
 
-  const { form, query, updateFilters, resetFilters, clearProject, dateResetKey } = usePlanFilters(currentUserId, 'group', currentGroupId);
+  const { form, query, activeCount, updateFilters, resetFilters, clearProject, dateResetKey } = usePlanFilters(currentUserId, 'group', currentGroupId);
 
   const { payload, loading, error, projectOptions, projectOptionsReady, reload } = usePlanView({
     groupId: currentGroupId || null,
@@ -95,7 +94,7 @@ export default function GroupPlanView() {
       select
       size="small"
       label="工作组"
-      value={currentGroupId ?? ''}
+      value={currentGroupId}
       onChange={(event) => {
         groupFilter.update({ groupId: event.target.value });
         const next = new URLSearchParams(searchParams);
@@ -103,16 +102,12 @@ export default function GroupPlanView() {
         if (next.toString() !== searchParams.toString()) setSearchParams(next, { replace: true });
       }}
       disabled={!groups.ready || groups.loading}
-      // 宽度交给 PlanFilters 的容器决定（可伸缩），这里撑满即可
       fullWidth
-      // 与筛选区里的其它下拉保持同一套观感：标签常驻凹槽、空值也显示占位文案
       slotProps={{
         inputLabel: { shrink: true },
         select: {
           displayEmpty: true,
           renderValue: (selected: unknown) =>
-            // 占位文案要短：筛选区第一层的下拉宽度是可伸缩的（最窄约 130px），
-            // 写"（请选择工作组）"会被截断成"（请选…"
             groupOptions.find((group) => group.id === selected)?.name ?? '请选择',
         },
       }}
@@ -137,22 +132,9 @@ export default function GroupPlanView() {
         { title: '组内计划' },
       ]}
       actions={
-        <>
-          <Button variant="contained" startIcon={<RestartAltIcon />} onClick={() => {
-            groupFilter.reset({ replaceUrl: false });
-            resetFilters({ additionalScope: defaultGroupId, extraSearchKeys: groupSearch.keys });
-          }}>
-            重置
-          </Button>
-          <Button
-            variant="outlined"
-            startIcon={<RefreshIcon />}
-            onClick={reload}
-            disabled={loading || noGroup}
-          >
-            刷新
-          </Button>
-        </>
+        <Button variant="outlined" startIcon={<RefreshIcon />} onClick={reload} disabled={loading || noGroup}>
+          刷新
+        </Button>
       }
     >
       <Stack spacing={2}>
@@ -166,9 +148,15 @@ export default function GroupPlanView() {
         <PlanFilters
           value={form}
           onChange={updateFilters}
+          onReset={() => {
+            groupFilter.reset({ replaceUrl: false });
+            resetFilters({ additionalScope: defaultGroupId, extraSearchKeys: groupSearch.keys });
+          }}
+          activeCount={activeCount}
           dateResetKey={dateResetKey}
           projectOptions={projectOptions}
           groupSlot={groupSlot}
+          groupName={groups.nameById.get(currentGroupId)}
         />
 
         {noGroup ? (
@@ -203,7 +191,8 @@ export default function GroupPlanView() {
             onOpenProject={(projectId) => navigate(`/projects/${projectId}`)}
             emptyHint={error ? '组内计划暂不可用。' : query.overdue && !noGroup
               ? '当前筛选下没有逾期任务。'
-              : '这个工作组里还没有共享出来的项目或任务。'}
+              : activeCount > 0 && !noGroup ? '当前筛选下没有匹配的项目或任务。'
+                : '这个工作组里还没有共享出来的项目或任务。'}
           />
         </PlanTableSection>
       </Stack>

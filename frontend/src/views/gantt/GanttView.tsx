@@ -28,6 +28,7 @@ import ToggleButton from '@mui/material/ToggleButton';
 import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
 import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
+import OpenInFullIcon from '@mui/icons-material/OpenInFull';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import RestartAltIcon from '@mui/icons-material/RestartAlt';
 import { useNavigate, useSearchParams } from 'react-router';
@@ -36,6 +37,7 @@ import { projectStatusMeta } from '@/components/project/projectMeta';
 import { filterItemSx, filterRowSx } from '@/components/common/filterLayout';
 import GanttChart from '@/components/gantt/GanttChart';
 import GanttEditDialog from '@/components/gantt/GanttEditDialog';
+import GanttPreviewDialog from '@/components/gantt/GanttPreviewDialog';
 import { useGanttEdit } from '@/hooks/useGanttEdit';
 import {
   buildMemberGanttRows,
@@ -92,6 +94,11 @@ export default function GanttView() {
   const userTimeZone = useAuthStore((state) => state.user?.timezone);
   const { handle } = useApiError();
   const interactionBusy = React.useRef(false);
+  const chartScroll = React.useRef<HTMLDivElement>(null);
+  const [{ previewHeight, initialScroll }, setChartLayout] = React.useState<{
+    previewHeight?: number;
+    initialScroll?: { left: number; top: number };
+  }>({});
 
   const view: GanttViewMode = searchParams.get('view') === 'members' ? 'members' : 'projects';
   const scale = parseScale(searchParams.get('scale'));
@@ -301,21 +308,112 @@ export default function GanttView() {
     !editableAvailable ? loading ? '数据加载中，暂不可编辑。' : '当前没有可编辑任务或数据不可用。' : '',
   ].filter(Boolean).join(' ');
 
+  const previewTitle = view === 'projects'
+    ? (projectPayload?.project.name ?? '项目视图')
+    : [groupOptions.find(({ id }) => id === effectiveGroupId)?.name, memberOptions.find(({ id }) => id === memberParam)?.display_name]
+        .filter(Boolean).join(' / ') || '成员视图';
+  const canPreview = !loading && !optionsError && !dataError && (view === 'projects' ? projectPayload != null : planPayload != null);
+
+  function switchPreview(open: boolean) {
+    const node = chartScroll.current;
+    setChartLayout({
+      previewHeight: open ? (node?.getBoundingClientRect().height ?? 0) : undefined,
+      initialScroll: node ? { left: node.scrollLeft, top: node.scrollTop } : undefined,
+    });
+  }
+
+  const scaleControl = (
+    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+      <Typography variant="caption" color="text.secondary">
+        时间尺度
+      </Typography>
+      <ToggleButtonGroup
+        exclusive
+        disabled={edit.busy}
+        size="small"
+        value={scale}
+        onChange={(_event, next: GanttScale | null) => {
+          if (next) {
+            patchParams({ scale: next === 'week' ? null : next });
+          }
+        }}
+        aria-label="时间尺度"
+      >
+        {SCALE_VALUES.map((value) => (
+          <ToggleButton key={value} value={value} sx={{ px: 1.5 }}>
+            {GANTT_SCALE_META[value].label}
+          </ToggleButton>
+        ))}
+      </ToggleButtonGroup>
+    </Box>
+  );
+  const editControl = (
+    <Tooltip title={editHint} describeChild>
+      <Box component="span" sx={{ display: 'inline-flex', whiteSpace: 'nowrap' }}>
+        <FormControlLabel label="允许编辑" labelPlacement="start" sx={{ m: 0, gap: 0.5, '& .MuiFormControlLabel-label': { fontSize: '0.875rem', color: edit.enabled ? 'warning.main' : 'text.secondary' } }}
+          control={<Switch size="small" color="warning" checked={edit.enabled} disabled={edit.busy || !editableAvailable}
+            slotProps={{ input: { role: 'switch', 'aria-label': '允许编辑', 'aria-description': editHint, ...{ 'data-gantt-edit-toggle': '' } } }}
+            onChange={() => { if (taskId) closeTask(); edit.toggle(); }} />} />
+      </Box>
+    </Tooltip>
+  );
+  const chart = (fillHeight: boolean) => (
+    <GanttChart
+      fillHeight={fillHeight}
+      scrollRef={chartScroll}
+      initialScroll={initialScroll}
+      edit={edit}
+      rows={visibleRows}
+      timelineRows={rows}
+      scale={scale}
+      labelHeader={view === 'projects' ? '项目 / 任务' : '成员 / 任务'}
+      today={today}
+      collapsedIds={collapsedIds}
+      onToggleRow={toggleRow}
+      onOpenTask={openTaskFromChart}
+      onOpenProject={
+        view === 'projects' ? (projectId) => { if (!edit.busy) { edit.lock(); navigate(`/projects/${projectId}`); } } : undefined
+      }
+      activeTaskId={taskId}
+      emptyHint={
+        view === 'projects'
+          ? noProject
+            ? projectNameParam
+              ? '没有匹配的项目。'
+              : '暂无可查看的项目。'
+            : '这个项目还没有可见任务。'
+          : '这个工作组还没有已共享的任务。'
+      }
+    />
+  );
+  const editMessage = edit.message
+    ? <Alert severity={edit.message.startsWith('修改已保存') ? 'success' : 'info'}>{edit.message}</Alert>
+    : null;
+
   return (
     <PageContainer
       title="进度视图"
       breadcrumbs={[{ title: '工作台', path: '/projects' }, { title: '进度视图' }]}
       actions={
-        <Stack direction="row" spacing={1}>
-        <Button variant="outlined" startIcon={<RestartAltIcon />} onMouseDown={(event) => event.preventDefault()} onClick={resetFilters} disabled={edit.busy}>重置</Button>
-        <Button
-          variant="outlined"
-          startIcon={<RefreshIcon />}
-          onClick={() => { edit.lock(); reload(); }}
-          disabled={edit.busy || loading || noProject || noGroup}
-        >
-          刷新
-        </Button>
+        <Stack direction="row" sx={{ justifyContent: 'flex-end', flexWrap: 'wrap', gap: 1 }}>
+          <Button
+            variant="outlined"
+            startIcon={<OpenInFullIcon />}
+            disabled={!canPreview || edit.busy}
+            onClick={() => switchPreview(true)}
+            aria-haspopup="dialog"
+          >
+            预览视图
+          </Button>
+          <Button variant="outlined" startIcon={<RestartAltIcon />} onMouseDown={(event) => event.preventDefault()} onClick={resetFilters} disabled={edit.busy}>重置</Button>
+          <Button
+            variant="outlined"
+            startIcon={<RefreshIcon />}
+            onClick={() => { edit.lock(); reload(); }}
+            disabled={edit.busy || loading || noProject || noGroup}
+          >
+            刷新
+          </Button>
         </Stack>
       }
     >
@@ -444,35 +542,13 @@ export default function GanttView() {
                 </>
               )}
 
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, ml: 'auto' }}>
-                <Typography variant="caption" color="text.secondary">
-                  时间尺度
-                </Typography>
-                <ToggleButtonGroup
-                  exclusive
-                  disabled={edit.busy}
-                  size="small"
-                  value={scale}
-                  onChange={(_event, next: GanttScale | null) => {
-                    if (next) {
-                      patchParams({ scale: next === 'week' ? null : next });
-                    }
-                  }}
-                  aria-label="时间尺度"
-                >
-                  {SCALE_VALUES.map((value) => (
-                    <ToggleButton key={value} value={value} sx={{ px: 1.5 }}>
-                      {GANTT_SCALE_META[value].label}
-                    </ToggleButton>
-                  ))}
-                </ToggleButtonGroup>
-              </Box>
+              <Box sx={{ ml: 'auto' }}>{scaleControl}</Box>
             </Box>
           </Stack>
           </Box>
         </Box>
 
-        {edit.message ? <Alert severity={edit.message.startsWith('修改已保存') ? 'success' : 'info'}>{edit.message}</Alert> : null}
+        {previewHeight === undefined ? editMessage : null}
         <Alert severity="info" variant="outlined" icon={false}>
           点击任务条或左侧任务名查看详情；开启“允许编辑”后，条外手柄改日期，条内竖柄改进度，主体拖动平移。短条和触屏使用行内编辑入口；每笔修改均需确认。
         </Alert>
@@ -540,40 +616,10 @@ export default function GanttView() {
               灰=未开始　蓝=进行中　绿=已完成　红框=逾期　◆=里程碑
             </Typography>
           </Stack>
-          <Tooltip title={editHint} describeChild>
-            <Box component="span" sx={{ display: 'inline-flex', whiteSpace: 'nowrap' }}>
-              <FormControlLabel label="允许编辑" labelPlacement="start" sx={{ m: 0, gap: 0.5, '& .MuiFormControlLabel-label': { fontSize: '0.875rem', color: edit.enabled ? 'warning.main' : 'text.secondary' } }}
-                control={<Switch size="small" color="warning" checked={edit.enabled} disabled={edit.busy || !editableAvailable}
-                  slotProps={{ input: { role: 'switch', 'aria-label': '允许编辑', 'aria-description': editHint, ...{ 'data-gantt-edit-toggle': '' } } }}
-                  onChange={() => { if (taskId) closeTask(); edit.toggle(); }} />} />
-            </Box>
-          </Tooltip>
+          {editControl}
         </Box>
 
-        <GanttChart
-          edit={edit}
-          rows={visibleRows}
-          timelineRows={rows}
-          scale={scale}
-          labelHeader={view === 'projects' ? '项目 / 任务' : '成员 / 任务'}
-          today={today}
-          collapsedIds={collapsedIds}
-          onToggleRow={toggleRow}
-          onOpenTask={openTaskFromChart}
-          onOpenProject={
-            view === 'projects' ? (projectId) => { if (!edit.busy) { edit.lock(); navigate(`/projects/${projectId}`); } } : undefined
-          }
-          activeTaskId={taskId}
-          emptyHint={
-            view === 'projects'
-              ? noProject
-                ? projectNameParam
-                  ? '没有匹配的项目。'
-                  : '暂无可查看的项目。'
-                : '这个项目还没有可见任务。'
-              : '这个工作组还没有已共享的任务。'
-          }
-        />
+        {previewHeight === undefined ? chart(false) : <Box aria-hidden sx={{ height: previewHeight }} />}
 
         <Box sx={{ pt: 0.5, pb: { xs: 2, md: 3 } }}>
           <Typography variant="caption" color="text.secondary" component="p">
@@ -587,11 +633,23 @@ export default function GanttView() {
         </Box>
       </Stack>
 
+      {previewHeight !== undefined ? (
+        <GanttPreviewDialog
+          title={previewTitle}
+          busy={edit.busy}
+          onClose={() => switchPreview(false)}
+          controls={<>{scaleControl}{editControl}</>}
+        >
+          {editMessage}
+          {chart(true)}
+        </GanttPreviewDialog>
+      ) : null}
       <GanttEditDialog edit={edit} taskPath={editTaskPath} projectName={view === 'projects' ? projectPayload?.project.name ?? '' : planPayload?.projects.find((project) => project.id === edit.draft?.task.project_id)?.name ?? ''} />
       <TaskDetailDrawer
         key={taskId ?? 'none'}
         taskId={taskId}
         canEdit={activeTask?.can_edit}
+        layout={previewHeight !== undefined ? 'viewport' : 'below-header'}
         onChanged={reload}
         onClose={closeTask}
       />

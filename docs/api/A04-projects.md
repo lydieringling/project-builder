@@ -256,7 +256,7 @@
 
 ## 2. `POST /api/v1/projects/query`
 
-**用途**：分页查询当前用户可见的项目，支持按归属组、状态、持有者与名称筛选。
+**用途**：分页查询当前用户可见的项目，支持按归属组、状态、类型、持有者与名称筛选。
 **权限**：登录用户。可见范围＝"我是成员的项目"∪"归属组的活跃成员且 `visibility` 非 `private` 的项目"∪（系统管理员）全部项目。**不**额外按 `created_by` 放宽：把项目移交出去并被移出成员后，就看不到它了。
 
 **路径参数**：无。
@@ -268,14 +268,18 @@
 | 字段 | 类型 | 默认 | 约束 | 说明 |
 | --- | --- | --- | --- | --- |
 | `group_id` | string(UUID) | 不限 | 非法 UUID → `400`（`fields.group_id`） | 按归属工作组筛选 |
-| `status` | string | 不限 | 六种项目状态之一，其它值 → `400`（`fields.status`） | 按项目状态筛选 |
+| `status` | string | 不限 | 六种项目状态之一，其它值 → `400`（`fields.status`） | 兼容原有单值请求 |
+| `statuses` | string[] | 不限 | 每项须为合法项目状态，否则返回 `400 invalid_request`（`fields.statuses`） | 匹配任一项目状态 |
 | `owner_id` | string(UUID) | 不限 | 非法 UUID → `400`（`fields.owner_id`） | 按**项目持有者**筛选（与"当前用户可见性"独立判定，互不污染） |
 | `name` | string | 不限 | 无长度限制；`%` `_` `\` 按**字面量**处理 | 名称包含匹配（大小写不敏感） |
 | `include_archived` | boolean | `false` | — | 为真时把归档项目纳入候选集 |
 | `page` | number | `1` | `>= 1`，越界 `400` | 页码 |
 | `page_size` | number | `20` | `1..100`，越界 `400` | 每页条数 |
-| `kind` | string | 无 | `scheduled` 或 `open_ended` | 按项目类型筛选 |
+| `kind` | string | 不限 | `scheduled` 或 `open_ended` | 兼容原有单值请求 |
+| `kinds` | string[] | 不限 | 每项须为 `scheduled` 或 `open_ended`，否则返回 `400 invalid_request`（`fields.kinds`） | 匹配任一项目类型 |
 | `sort` | string | `end_date`（升序） | 白名单见下；未知或重复字段 → `400`（`fields.sort`） | 排序表达式，逗号分隔多字段，前缀 `-` 表示降序 |
+
+同一字段的多个值取并集。若同时发送单值和数组形式，两者也取并集。空数组等同于省略该数组字段。不同字段的筛选条件同时成立，筛选在计数和分页前执行。筛选 `archived` 时需同时设置 `include_archived: true` 才能返回归档项目。
 
 `sort` 白名单：`name`、`status`、`kind`、`visibility`、`start_date`、`end_date`、`created_at`、`updated_at`。空结束日在两个方向中均置底。
 服务端始终追加 `id` 作为次级排序键，因此翻页不重不漏（《S02》§2.5）。
@@ -285,7 +289,8 @@
 ```json
 {
   "group_id": "01a1290b-0ae8-7046-9106-30f2d07815b0",
-  "status": "in_progress",
+  "statuses": ["in_progress", "paused"],
+  "kinds": ["scheduled", "open_ended"],
   "owner_id": "01a1290b-0ae8-7046-9106-30f2d07815c1",
   "name": "迁移",
   "include_archived": false,
@@ -337,7 +342,7 @@
 
 | 状态码 | `error.code` | 触发条件 |
 | --- | --- | --- |
-| `400` | `invalid_request` | 请求体为空/非 JSON 对象/字段类型不符；`page`、`page_size` 越界；`sort` 含未知或重复字段；`status` 不在枚举内；`group_id`、`owner_id` 不是合法 UUID |
+| `400` | `invalid_request` | 请求体为空/非 JSON 对象/字段类型不符；`page`、`page_size` 越界；`sort` 含未知或重复字段；`status`、`statuses`、`kind` 或 `kinds` 含非法枚举值；`group_id`、`owner_id` 不是合法 UUID |
 | `401` | `authentication_required` | 未登录或会话失效 |
 | `422` | `validation_error` | 请求体含契约未定义的字段（《S02》§2.7） |
 

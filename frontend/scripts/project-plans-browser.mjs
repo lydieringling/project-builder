@@ -146,15 +146,27 @@ try {
     await send('Network.setCookie', { name: env.PLANS_COOKIE_NAME, value: cookie, url: origin });
   }
   const grid = 'document.querySelector("[role=grid]")';
+  const projectGridFits = (reserved) => `(() => {
+    const bounds = ${grid}?.closest('.MuiDataGrid-root')?.getBoundingClientRect();
+    return bounds && Math.abs(bounds.height - (innerHeight - ${reserved})) < 2 &&
+      document.querySelector('.MuiDataGrid-footerContainer')?.getBoundingClientRect().bottom <= innerHeight;
+  })()`;
   const rows = `[...${grid}.querySelectorAll('[role=row][data-id]')]`;
   const gridShows = (text) => `${grid}?.innerText.includes(${q(text)})`;
   const bodyShows = (text) => `document.body.innerText.includes(${q(text)})`;
+  const filterButton = `document.querySelector('button[aria-controls][aria-haspopup="dialog"]')`;
+  const filterDialog = `document.getElementById(${filterButton}?.getAttribute('aria-controls'))`;
+  const filterOpen = `${filterButton}?.getAttribute('aria-expanded') === 'true'`;
+  const fieldset = (label) => `[...(${filterDialog}?.querySelectorAll('fieldset') ?? [])].find(
+    el => el.querySelector('legend')?.textContent === ${q(label)}
+  )`;
+  const checkbox = (group, label) => named(label, fieldset(group));
   const planTopLayout = `(() => {
     const links = document.querySelector('nav[aria-label="计划统计"]');
     const cards = links?.previousElementSibling;
     const filters = links?.nextElementSibling;
     return cards?.innerText.includes('总体进度') && links.querySelectorAll('a').length === 2 &&
-      filters.contains(${named('项目')}) && cards.getBoundingClientRect().bottom <= links.getBoundingClientRect().top &&
+      filters.contains(${filterButton}) && cards.getBoundingClientRect().bottom <= links.getBoundingClientRect().top &&
       links.getBoundingClientRect().bottom <= filters.getBoundingClientRect().top;
   })()`;
 
@@ -168,20 +180,29 @@ try {
   checkpoint = 'projects auto query and cached name';
   await go('/projects');
   await check(`${gridShows('甲计划项目')} && ${gridShows('负责人')} && ${gridShows('我的角色')}`);
+  await check(projectGridFits(250));
   await check(`${grid}.querySelector('[role=columnheader][data-field]').dataset.field === 'sequence'`);
   const typeText = (label) => `[...${grid}.querySelectorAll('[role=gridcell][data-field=kind]')]
     .some(cell => cell.textContent.trim() === ${q(label)} && !cell.querySelector('.MuiChip-root'))`;
   await check(typeText('有期限'));
-  await select('项目类型', '无期限');
+  await check(`${filterButton}?.getAttribute('aria-expanded') === 'false'`);
+  await click(filterButton);
+  await click(checkbox('项目类型', '无期限'));
   await check(`${gridShows('持续支持项目')} && ${typeText('无期限')}`);
+  await click(checkbox('项目类型', '有期限'));
+  await check(`${gridShows('甲计划项目')} && ${checkbox('项目类型', '无期限')}?.checked && ${checkbox('项目类型', '有期限')}?.checked`);
   await click(button('重置'));
-  await wait(gridShows('甲计划项目'));
+  await check(`${gridShows('甲计划项目')} && !${checkbox('项目类型', '有期限')}?.checked && !${checkbox('项目类型', '无期限')}?.checked`);
+  await click(button('完成'));
   await check(`![...document.querySelectorAll('button')].some(el => el.textContent.trim() === '查询')`);
   await click(`document.querySelector('.MuiDataGrid-footerContainer button[data-mui-pagination-action="next"]')`);
   await check(`${rows}[0].querySelector('[data-field=sequence]').textContent.trim() === '21'`);
+  await click(filterButton);
   await fill(named('项目名称'), '甲计划');
   await check(`${gridShows('甲计划项目')} && !${gridShows('乙只读项目')}`);
   await check(`${rows}[0].querySelector('[data-field=sequence]').textContent.trim() === '1'`);
+  await click(button('完成'));
+  await check(`!(${filterOpen}) && ${filterButton}.textContent.includes('1 项')`);
   await screenshot('projects-desktop');
 
   checkpoint = 'plan virtualization, hierarchy, export and navigation';
@@ -190,6 +211,21 @@ try {
   const hasNoSelectionColumn = `!${grid}.querySelector('[data-field="__check__"]')`;
   await check(hasNoSelectionColumn);
   await check(planTopLayout);
+  await click(filterButton);
+  await click(checkbox('优先级', '低'));
+  await click(checkbox('优先级', '紧急'));
+  await check(`performance.getEntriesByType('resource').some(({ name }) =>
+    name.includes('/plan-views/personal') && new URL(name).searchParams.getAll('priority').join(',') === '0,3'
+  )`);
+  await pickDate('截止（起）');
+  await check(`performance.getEntriesByType('resource').some(({ name }) =>
+    name.includes('/plan-views/personal') && new URL(name).searchParams.has('due_from')
+  )`);
+  await click(button('重置'));
+  await wait(`document.activeElement === ${button('重置')}`);
+  await key('Escape', 27);
+  await check(`!(${filterOpen}) && document.activeElement === ${filterButton}`);
+  await wait(`Number(${grid}?.getAttribute('aria-rowcount')) > 100 && !${grid}.querySelector('.MuiDataGrid-overlayWrapper')`);
   await evaluate(`(() => { const scroller = ${grid}.querySelector('.MuiDataGrid-virtualScroller'); scroller.scrollTop = scroller.scrollHeight; })()`);
   await check(`(() => {
     const ordinal = row => Number(row.querySelector('[data-field=sequence]')?.textContent.trim().split('.').at(-1));
@@ -246,12 +282,18 @@ try {
     const leaf = ${grid}.querySelector('[data-id="${env.PLANS_LEAF}"] [data-field=sequence]')?.textContent.trim();
     return /^[0-9]+[.]1$/.test(middle) && leaf === middle + '.1';
   })()`);
-  await select('项目类型', '无期限');
+  await click(filterButton);
+  await click(checkbox('项目类型', '无期限'));
   await check(`${gridShows('持续支持项目')} && !${gridShows('甲计划项目')}`);
+  await click(checkbox('项目类型', '有期限'));
+  await check(`${gridShows('甲计划项目')} && ${checkbox('项目类型', '无期限')}?.checked`);
+  await click(checkbox('项目类型', '有期限'));
+  await check(`!${gridShows('甲计划项目')}`);
   await select('工作组', 'B 独立工作组');
   await check(`${gridShows('独立组内议题')} && !${gridShows('持续支持项目')}`);
   await select('工作组', 'A 验收工作组');
   await check(`${gridShows('持续支持项目')} && !${gridShows('甲计划项目')}`);
+  await click(button('完成'));
 
   checkpoint = 'editable and readonly project attachments';
   await login(env.PLANS_GUEST);
@@ -278,6 +320,56 @@ try {
   await click(button('日'));
   await check(spansTimeline('持续支持项目', 12 * 34));
   await screenshot('open-ended-gantt-desktop');
+  const previewClose = 'button[aria-label="关闭进度预览"]';
+  const preview = `document.querySelector('${previewClose}')?.closest('[role=dialog]')`;
+  const fullscreenButton = (label) => `document.querySelector('button[aria-label="${label}"]')`;
+  const openPreviewTask = `${preview}?.querySelector('[aria-label="打开任务 支持项目当前事项"]')`;
+  const taskDrawerFits = (top) => `(() => {
+    const rect = ${fullscreenButton('关闭任务详情')}?.closest('.MuiDrawer-paper')?.getBoundingClientRect();
+    return rect && Math.abs(rect.top - ${top}) < 1 && Math.abs(rect.bottom - innerHeight) < 1;
+  })()`;
+  const previewFullViewport = `(() => {
+    const rect = ${preview}?.getBoundingClientRect();
+    return rect && Math.abs(rect.width - innerWidth) < 2 && Math.abs(rect.height - innerHeight) < 2;
+  })()`;
+  await click(button('预览视图'));
+  await check(`${preview}?.querySelector('h2').textContent === '持续支持项目' &&
+    ${preview}.querySelector('button[aria-pressed="true"]').textContent === '日' &&
+    document.querySelectorAll('[data-gantt-scroll]').length === 1`);
+  await click(openPreviewTask);
+  await check(taskDrawerFits(0));
+  await click(fullscreenButton('关闭任务详情'));
+  await send('Page.bringToFront');
+  await click(fullscreenButton('全屏'));
+  await check(`document.fullscreenElement === document.documentElement && ${previewFullViewport}`);
+  await wait(`getComputedStyle(${preview}.parentElement).opacity === '1'`);
+  await screenshot('gantt-preview-desktop-fullscreen');
+  const previewEditSwitch = `${preview}?.querySelector('[role="switch"]')`;
+  await click(previewEditSwitch);
+  await click(`${preview}?.querySelector('button[aria-label="编辑进度 支持项目当前事项"]')`);
+  await check(`Boolean(document.querySelector('#gantt-edit-title')) && document.fullscreenElement === document.documentElement`);
+  await click(button('取消'));
+  await click(openPreviewTask);
+  await check(`new URLSearchParams(location.search).get('taskId') === ${q(env.PLANS_OPEN_TASK)} &&
+    document.fullscreenElement === document.documentElement`);
+  await check(taskDrawerFits(0));
+  await click(fullscreenButton('关闭任务详情'));
+  await click(fullscreenButton('退出全屏'));
+  await check(`!document.fullscreenElement && Boolean(${preview}) && !(${previewFullViewport})`);
+  await click(`document.querySelector('${previewClose}')`);
+  await check(`!${preview} && new URLSearchParams(location.search).get('scale') === 'day' &&
+    document.activeElement === ${button('预览视图')}`);
+
+  const ganttOwnerId = await evaluate('fetch("/api/v1/auth/me").then(r => r.json()).then(r => r.data.id)');
+  await go('/gantt?view=members&groupId=' + env.PLANS_GROUP_A + '&memberId=' + ganttOwnerId);
+  await click(button('预览视图'));
+  await check(`${preview}?.querySelector('h2').textContent === 'A 验收工作组 / p06_p09_owner' &&
+    ${preview}.querySelector('[data-gantt-scroll]').textContent.includes('共享中间任务')`);
+  await key('Escape', 27);
+  await check(`!${preview}`);
+
+  await go('/gantt?projectId=' + env.PLANS_OPEN_ENDED);
+  await wait(`Boolean(${named('项目')} && ${named('项目名称')})`);
   await check(`Boolean((${named('项目')}).compareDocumentPosition(${named('项目名称')}) & Node.DOCUMENT_POSITION_FOLLOWING)`);
   await fill(named('项目名称'), '持续支持');
   await check(`new URLSearchParams(location.search).get('projectName') === '持续支持'`);
@@ -288,6 +380,7 @@ try {
   await click(button('日'));
   await check(spansTimeline('未排期支持项目', 35 * 34));
   await go('/projects/' + env.PLANS_OPEN_ENDED + '?taskId=' + env.PLANS_OPEN_TASK);
+  await check(taskDrawerFits(64));
   const taskEdit = `[...document.querySelectorAll('.MuiDrawer-paper button')].find(el => el.textContent.trim() === '编辑' && !el.disabled)`;
   await wait(`Boolean(${taskEdit})`);
   await evaluate(`${taskEdit}.click()`);
@@ -324,6 +417,7 @@ try {
   await fill(named('任务编号'), env.PLANS_MIDDLE);
   await select('状态（当前页）', '全部状态');
   await clickLink('/projects');
+  await wait(`Boolean(${filterButton})`);
   await evaluate('performance.clearResourceTimings()');
   await clickLink('/reminders');
   await check(`${named('任务编号')}?.value === ${q(env.PLANS_MIDDLE)} && ${bodyShows('状态筛选仅作用于')}`);
@@ -357,21 +451,41 @@ try {
 
   checkpoint = '390px horizontal overflow and brand sizes';
   await device(390, 844, true);
+  await go('/projects');
+  await check(projectGridFits(280));
+  await screenshot('projects-mobile');
   await go('/plans/personal');
   await check(`Boolean(${grid}) && ${hasNoSelectionColumn} && document.documentElement.scrollWidth <= innerWidth`);
   await check(planTopLayout);
   await check(`${grid}.querySelector('.MuiDataGrid-virtualScroller').scrollWidth > ${grid}.querySelector('.MuiDataGrid-virtualScroller').clientWidth`);
   await screenshot('plan-mobile');
+  await click(filterButton);
+  await check(`Math.abs(${filterDialog}.getBoundingClientRect().left) < 1 && ${filterDialog}.getBoundingClientRect().right <= innerWidth + 1`);
+  await screenshot('plan-filters-mobile');
+  await click(button('完成'));
   await evaluate(`${grid}.scrollIntoView({ block: 'center' })`);
   await screenshot('plan-table-mobile');
   await go('/plans/group?groupId=' + env.PLANS_GROUP_A);
-  await check(`${planTopLayout} && Boolean(${grid}) && ${hasNoSelectionColumn} && ${named('工作组')}?.textContent.includes('A 验收工作组')`);
+  await check(`${planTopLayout} && Boolean(${grid}) && ${hasNoSelectionColumn} && ${filterButton}.parentElement.textContent.includes('A 验收工作组')`);
   await screenshot('group-plan-mobile');
   await go('/gantt?projectId=' + env.PLANS_OPEN_ENDED);
   await check(`document.documentElement.scrollWidth <= innerWidth && Boolean(${named('项目名称')})`);
   await click(button('日'));
   await check(spansTimeline('持续支持项目', 12 * 34));
   await screenshot('gantt-mobile');
+  await evaluate(`document.querySelector('[data-gantt-scroll]').scrollLeft = 80`);
+  await click(button('预览视图'));
+  await check(`${preview}?.querySelector('[data-gantt-scroll]')?.scrollLeft === 80`);
+  await evaluate(`document.documentElement.requestFullscreen = () => Promise.reject(new Error('Fullscreen denied'))`);
+  await click(fullscreenButton('全屏'));
+  await check(`!document.fullscreenElement && ${previewFullViewport}`);
+  await click(openPreviewTask);
+  await check(taskDrawerFits(0));
+  await click(fullscreenButton('关闭任务详情'));
+  await screenshot('gantt-preview-mobile');
+  await click(fullscreenButton('退出全屏'));
+  await click(`document.querySelector('${previewClose}')`);
+  await check(`!${preview} && document.querySelector('[data-gantt-scroll]').scrollLeft === 80`);
   const ownerId = await evaluate('fetch("/api/v1/auth/me").then(r => r.json()).then(r => r.data.id)');
   const cachePrefix = `worklane:top-filters:${ownerId}:`;
   await check(`Object.keys(sessionStorage).some(key => key.startsWith(${q(cachePrefix)}))`);

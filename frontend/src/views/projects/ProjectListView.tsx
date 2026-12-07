@@ -10,7 +10,6 @@ import Switch from '@mui/material/Switch';
 import TextField from '@mui/material/TextField';
 import AddIcon from '@mui/icons-material/Add';
 import RefreshIcon from '@mui/icons-material/Refresh';
-import RestartAltIcon from '@mui/icons-material/RestartAlt';
 import VisibilityIcon from '@mui/icons-material/Visibility';
 import type { GridColDef, GridRenderCellParams } from '@mui/x-data-grid';
 import LocalDataGrid from '@/components/common/LocalDataGrid';
@@ -20,7 +19,8 @@ import { toApiError, type ApiError } from '@/api/client';
 import CellText from '@/components/common/CellText';
 import ProgressCell from '@/components/common/ProgressCell';
 import DataTooltip, { textCell } from '@/components/common/DataTooltip';
-import { filterItemSx, filterRowSx } from '@/components/common/filterLayout';
+import CheckboxFilter from '@/components/common/CheckboxFilter';
+import FilterDrawer from '@/components/common/FilterDrawer';
 import ProjectFormDialog, {
   type ProjectFormValues,
 } from '@/components/project/ProjectFormDialog';
@@ -44,7 +44,7 @@ import { formatForDisplay, formatNaturalDate } from '@/utils/datetime';
 /** 页面自有的筛选状态（与 DataGrid 的 filterModel 无关） */
 import { usePageFilters, type FilterSearch } from '@/hooks/usePageFilters';
 import { useProjectNameFilter } from '@/hooks/useProjectNameFilter';
-import { filterBool, filterEnum, filterId, filterParam } from '@/utils/topFilterStorage';
+import { filterBool, filterEnumParams, filterId, filterParam, filterSelections } from '@/utils/topFilterStorage';
 
 type ProjectListRow = Project & { sequence: number };
 const groupDefaults = { groupId: '' };
@@ -58,17 +58,16 @@ interface ProjectFilters {
   name: string;
   /** 空串 = 不按工作组筛选 */
   groupId: string;
-  kind: ProjectKind | '';
-  /** 空串 = 不按状态筛选 */
-  status: ProjectStatus | '';
+  kind: ProjectKind[] | ProjectKind | '';
+  status: ProjectStatus[] | ProjectStatus | '';
   includeArchived: boolean;
 }
 
 const INITIAL_FILTERS: ProjectFilters = {
   name: '',
   groupId: '',
-  kind: '',
-  status: '',
+  kind: [],
+  status: [],
   includeArchived: false,
 };
 
@@ -77,8 +76,8 @@ const projectSearch: FilterSearch<ProjectFilters> = {
   read: (params, base) => ({
     ...base,
     name: filterParam(params, 'name', 'projectName')?.trim() ?? base.name,
-    status: filterEnum(filterParam(params, 'status'), PROJECT_STATUS_OPTIONS.map(({ value }) => value)) ?? (params.has('status') ? '' : base.status),
-    kind: filterEnum(filterParam(params, 'kind'), PROJECT_KIND_OPTIONS.map(({ value }) => value)) ?? (params.has('kind') ? '' : base.kind),
+    status: params.has('status') ? filterEnumParams(params, 'status', PROJECT_STATUS_OPTIONS) : base.status,
+    kind: params.has('kind') ? filterEnumParams(params, 'kind', PROJECT_KIND_OPTIONS) : base.kind,
     includeArchived: filterBool(filterParam(params, 'include_archived', 'includeArchived')) ?? base.includeArchived,
   }),
 };
@@ -112,6 +111,9 @@ export default function ProjectListView() {
   const groupId = groupsReady && !groupNameById.has(group.value.groupId) ? '' : group.value.groupId;
   const cache = usePageFilters('projects', INITIAL_FILTERS, projectSearch, groupId);
   const filters = { ...cache.value, groupId };
+  const statuses = filterSelections(filters.status);
+  const kinds = filterSelections(filters.kind);
+  const activeCount = [filters.name, groupId, statuses.length, kinds.length, filters.includeArchived].filter(Boolean).length;
   const nameInput = useProjectNameFilter(filters.name, cache.identity, (name) => cache.update((previous) => ({ ...previous, name })));
 
   React.useEffect(() => {
@@ -145,10 +147,10 @@ export default function ProjectListView() {
       if (active.groupId) {
         body.group_id = active.groupId;
       }
-      if (active.status) {
-        body.status = active.status;
-      }
-      if (active.kind) body.kind = active.kind;
+      const selectedStatuses = filterSelections(active.status);
+      const selectedKinds = filterSelections(active.kind);
+      if (selectedStatuses.length) body.statuses = selectedStatuses;
+      if (selectedKinds.length) body.kinds = selectedKinds;
       if (sort) {
         // `useListQuery` 已按 SORT_WHITELIST 过滤过，这里只是把 string 收窄回契约的字面量联合
         body.sort = sort as ProjectQueryBody['sort'];
@@ -439,95 +441,56 @@ export default function ProjectListView() {
       }
     >
       <Stack spacing={2} sx={{ flex: 1, minHeight: 0, minWidth: 0 }}>
-        <Box
-          sx={{ pb: 2, borderBottom: 1, borderColor: 'divider' }}
+        <FilterDrawer
+          activeCount={activeCount}
+          onReset={handleReset}
+          onResetMouseDown={(event) => event.preventDefault()}
         >
-          <Stack spacing={1.5}>
-            {/* ① 三个筛选条件：动态宽度铺满一行（与提醒/计划页同一套 filterLayout） */}
-            <Box sx={filterRowSx(false)}>
-              <TextField
-                size="small"
-                label="项目名称"
-                placeholder="包含匹配"
-                value={nameInput.value}
-                onChange={(event) => nameInput.change(event.target.value)}
-                onBlur={nameInput.onBlur}
-                onKeyDown={nameInput.onKeyDown}
-                slotProps={{ htmlInput: { onCompositionStart: nameInput.onCompositionStart, onCompositionEnd: nameInput.onCompositionEnd } }}
-                sx={filterItemSx(220, 440)}
+          <TextField
+            size="small"
+            label="项目名称"
+            placeholder="包含匹配"
+            value={nameInput.value}
+            onChange={(event) => nameInput.change(event.target.value)}
+            onBlur={nameInput.onBlur}
+            onKeyDown={nameInput.onKeyDown}
+            slotProps={{ htmlInput: { onCompositionStart: nameInput.onCompositionStart, onCompositionEnd: nameInput.onCompositionEnd } }}
+          />
+          <TextField
+            select
+            size="small"
+            label="工作组"
+            value={groupsReady ? groupId : ''}
+            onChange={(event) => changeGroup(event.target.value)}
+            disabled={groupsLoading || !groupsReady}
+            slotProps={{ inputLabel: { shrink: true }, select: { displayEmpty: true } }}
+          >
+            <MenuItem value="">全部</MenuItem>
+            {groupOptions.map(({ id, name }) => <MenuItem key={id} value={id}>{name}</MenuItem>)}
+          </TextField>
+          <CheckboxFilter
+            label="项目状态"
+            options={PROJECT_STATUS_OPTIONS}
+            value={statuses}
+            onChange={(status) => commitFilters({ status })}
+          />
+          <CheckboxFilter
+            label="项目类型"
+            options={PROJECT_KIND_OPTIONS}
+            value={kinds}
+            onChange={(kind) => commitFilters({ kind })}
+          />
+          <FormControlLabel
+            control={
+              <Switch
+                checked={filters.includeArchived}
+                onChange={(event) => commitFilters({ includeArchived: event.target.checked })}
               />
-              <TextField
-                select
-                size="small"
-                label="工作组"
-                value={groupsReady ? groupId : ''}
-                onChange={(event) => changeGroup(event.target.value)}
-                disabled={groupsLoading || !groupsReady}
-                sx={filterItemSx(200, 400)}
-                slotProps={{ inputLabel: { shrink: true }, select: { displayEmpty: true } }}
-              >
-                <MenuItem value="">全部</MenuItem>
-                {groupOptions.map((option) => (
-                  <MenuItem key={option.id} value={option.id}>
-                    {option.name}
-                  </MenuItem>
-                ))}
-              </TextField>
-              <TextField
-                select
-                size="small"
-                label="状态"
-                value={filters.status}
-                onChange={(event) =>
-                  commitFilters({ status: event.target.value as ProjectStatus | '' })
-                }
-                sx={filterItemSx(160, 320)}
-                slotProps={{ inputLabel: { shrink: true }, select: { displayEmpty: true } }}
-              >
-                <MenuItem value="">全部</MenuItem>
-                {PROJECT_STATUS_OPTIONS.map((option) => (
-                  <MenuItem key={option.value} value={option.value}>
-                    {option.label}
-                  </MenuItem>
-                ))}
-              </TextField>
-              <TextField
-                select size="small" label="项目类型" value={filters.kind}
-                onChange={(event) => commitFilters({ kind: event.target.value as ProjectKind | '' })}
-                sx={filterItemSx(150, 280)}
-                slotProps={{ inputLabel: { shrink: true }, select: { displayEmpty: true } }}
-              >
-                <MenuItem value="">全部</MenuItem>
-                {PROJECT_KIND_OPTIONS.map(({ value, label }) => <MenuItem key={value} value={value}>{label}</MenuItem>)}
-              </TextField>
-            </Box>
-
-            {/* ② 含归档 + 查询/重置：全部下移一行，靠右（与提醒页第二层一致） */}
-            <Box sx={filterRowSx(true)}>
-              <FormControlLabel
-                control={
-                  <Switch
-                    checked={filters.includeArchived}
-                    onChange={(event) =>
-                      commitFilters({ includeArchived: event.target.checked })
-                    }
-                  />
-                }
-                label="含归档项目"
-                sx={{ m: 0 }}
-              />
-              <Button
-                type="button"
-                variant="outlined"
-                startIcon={<RestartAltIcon />}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={handleReset}
-              >
-                重置
-              </Button>
-            </Box>
-          </Stack>
-        </Box>
+            }
+            label="含归档项目"
+            sx={{ m: 0 }}
+          />
+        </FilterDrawer>
 
         {error ? (
           <Alert
@@ -549,7 +512,10 @@ export default function ProjectListView() {
         */}
         <Box
           sx={{
-            height: 'clamp(360px, calc(100dvh - 320px), 900px)',
+            height: {
+              xs: 'clamp(360px, calc(100dvh - 280px), 1000px)',
+              sm: 'clamp(360px, calc(100dvh - 250px), 1000px)',
+            },
             minWidth: 0,
             display: 'flex',
             flexDirection: 'column',

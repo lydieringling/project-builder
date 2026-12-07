@@ -206,12 +206,12 @@ type ProjectUpdateParams struct {
 
 // ListFilter 是项目列表筛选条件。
 type ListFilter struct {
-	UserID  string
-	GroupID *string
-	Status  *string
-	Kind    *string
-	OwnerID *string
-	Name    *string
+	UserID   string
+	GroupID  *string
+	Statuses []string
+	Kinds    []string
+	OwnerID  *string
+	Name     *string
 	// IncludeArchived 控制是否包含归档项目。
 	// 需求文档 5.3：归档项目默认不出现在活动列表中，但历史数据可查询。
 	IncludeArchived bool
@@ -899,13 +899,13 @@ func appendProjectFilters(query string, args []any, filter ListFilter) (string, 
 		args = append(args, *filter.GroupID)
 		query += fmt.Sprintf(" AND p.group_id = $%d", len(args))
 	}
-	if filter.Kind != nil {
-		args = append(args, *filter.Kind)
-		query += fmt.Sprintf(` AND p.kind = $%d`, len(args))
+	if len(filter.Kinds) > 0 {
+		args = append(args, filter.Kinds)
+		query += fmt.Sprintf(` AND p.kind = ANY($%d::text[])`, len(args))
 	}
-	if filter.Status != nil {
-		args = append(args, *filter.Status)
-		query += fmt.Sprintf(" AND p.status = $%d", len(args))
+	if len(filter.Statuses) > 0 {
+		args = append(args, filter.Statuses)
+		query += fmt.Sprintf(` AND p.status = ANY($%d::text[])`, len(args))
 	}
 	if filter.OwnerID != nil {
 		args = append(args, *filter.OwnerID)

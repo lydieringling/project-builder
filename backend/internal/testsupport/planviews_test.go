@@ -558,6 +558,8 @@ func TestPlanViewFiltersAndValidation(t *testing.T) {
 		{"?task_status=bogus", "task_status", "非法状态取值"},
 		{"?priority=9", "priority", "优先级越界"},
 		{"?priority=abc", "priority", "优先级非整数"},
+		{"?task_status=not_started&task_status=bogus", "task_status", "重复参数中的非法状态"},
+		{"?priority=0&priority=9", "priority", "重复参数中的非法优先级"},
 		{"?project_id=not-a-uuid", "project_id", "非法 UUID"},
 		{"?due_from=2026/10/01", "due_from", "非法日期格式"},
 		{"?overdue=maybe", "overdue", "非法布尔值"},
@@ -581,6 +583,23 @@ func TestPlanViewFiltersAndValidation(t *testing.T) {
 	personal := owner.Client.Get(URL("/plan-views/personal?overdue=true")).RequireStatus(t, 200)
 	if tasks := planViewTasks(t, personal); !tasks[taskA] || tasks[taskBID] {
 		t.Errorf("个人视图的 overdue=true 应只命中逾期任务，实际 %v", tasks)
+	}
+
+	version := owner.Client.Get(URL("/tasks/"+taskA)).RequireStatus(t, 200)
+	owner.Client.Patch(URL("/tasks/"+taskA), map[string]any{
+		"priority": 0, "expected_updated_at": Str(version.Data(t), "updated_at"),
+	}).RequireStatus(t, 200)
+	version = owner.Client.Get(URL("/tasks/"+taskBID)).RequireStatus(t, 200)
+	owner.Client.Patch(URL("/tasks/"+taskBID), map[string]any{
+		"status": "in_progress", "progress": 50, "expected_updated_at": Str(version.Data(t), "updated_at"),
+	}).RequireStatus(t, 200)
+	for _, endpoint := range []string{base, URL("/plan-views/personal")} {
+		response := owner.Client.Get(endpoint+"?project_id="+projectID+
+			"&project_status=not_started&project_status=in_progress&project_kind=open_ended&project_kind=scheduled"+
+			"&task_status=not_started&task_status=in_progress&priority=0&priority=3").RequireStatus(t, 200)
+		if tasks := planViewTasks(t, response); len(tasks) != 2 || !tasks[taskA] || !tasks[taskBID] {
+			t.Errorf("多选应命中目标项目中两种状态和优先级的任务，实际 %v", tasks)
+		}
 	}
 }
 

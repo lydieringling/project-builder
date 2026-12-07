@@ -87,12 +87,14 @@ type archiveRequest struct {
 
 // queryRequest 对应 POST /projects/query。
 type queryRequest struct {
-	GroupID         *string `json:"group_id"`
-	Status          *string `json:"status"`
-	Kind            *string `json:"kind"`
-	OwnerID         *string `json:"owner_id"`
-	Name            *string `json:"name"`
-	IncludeArchived *bool   `json:"include_archived"`
+	GroupID         *string  `json:"group_id"`
+	Status          *string  `json:"status"`
+	Kind            *string  `json:"kind"`
+	Statuses        []string `json:"statuses"`
+	Kinds           []string `json:"kinds"`
+	OwnerID         *string  `json:"owner_id"`
+	Name            *string  `json:"name"`
+	IncludeArchived *bool    `json:"include_archived"`
 	listquery.PageRequest
 	listquery.SortRequest
 }
@@ -318,6 +320,8 @@ func (h *Handler) list(c *gin.Context) {
 		GroupID:         request.GroupID,
 		Status:          request.Status,
 		Kind:            request.Kind,
+		Statuses:        request.Statuses,
+		Kinds:           request.Kinds,
 		OwnerID:         request.OwnerID,
 		Name:            request.Name,
 		IncludeArchived: includeArchived,

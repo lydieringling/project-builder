@@ -340,6 +340,24 @@ func TestProjectListFiltersAndArchivedExclusion(t *testing.T) {
 			t.Fatalf("include_archived 总数 = %v，期望 2", total)
 		}
 	})
+
+	t.Run("多选在分页前合并状态并与类型取交集", func(t *testing.T) {
+		body := map[string]any{
+			"status": "not_started", "statuses": []string{"archived"},
+			"kinds": []string{"open_ended", "scheduled"}, "include_archived": true, "page_size": 1,
+		}
+		response := owner.Client.Post(URL("/projects/query"), body).RequireStatus(t, 200)
+		if total := response.Pagination(t)["total"]; total != float64(2) || len(response.ListData(t)) != 1 {
+			t.Fatalf("多选分页响应 = %s", response.Body)
+		}
+		body["kinds"] = []string{"open_ended"}
+		response = owner.Client.Post(URL("/projects/query"), body).RequireStatus(t, 200)
+		if total := response.Pagination(t)["total"]; total != float64(0) {
+			t.Fatalf("不同字段应同时匹配，实际总数 = %v", total)
+		}
+		body["statuses"] = []string{"archived", "bogus"}
+		owner.Client.Post(URL("/projects/query"), body).RequireStatus(t, 400).RequireField(t, "statuses")
+	})
 }
 
 // TestProjectMemberInvariants 覆盖项目成员不变式。

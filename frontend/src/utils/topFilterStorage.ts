@@ -59,6 +59,21 @@ export function filterEnum<T extends string>(value: string | undefined, options:
   return value !== undefined && options.includes(value as T) ? value as T : undefined;
 }
 
+export function filterEnumParams<T extends string | number>(
+  params: URLSearchParams,
+  name: string,
+  options: readonly { value: T }[],
+) {
+  const values = new Set(params.getAll(name));
+  return options.map(({ value }) => value).filter((value) => values.has(String(value)));
+}
+
+/** 从旧的单值缓存和当前的多选缓存读取同一份选中值。 */
+export function filterSelections<T extends string | number>(value: T | T[] | '' | undefined): T[] {
+  if (Array.isArray(value)) return value;
+  return value === '' || value === undefined ? [] : [value];
+}
+
 export function filterBool(value: string | undefined) {
   if (value === 'true' || value === '1') return true;
   if (value === 'false' || value === '0') return false;

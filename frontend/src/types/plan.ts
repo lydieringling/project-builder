@@ -111,10 +111,10 @@ export interface PlanViewQuery {
   project_owner_id?: string;
   task_owner_id?: string;
   task_member_id?: string;
-  project_status?: ProjectStatus;
-  project_kind?: ProjectKind;
-  task_status?: TaskStatus;
-  priority?: TaskPriority;
+  project_status?: ProjectStatus | ProjectStatus[];
+  project_kind?: ProjectKind | ProjectKind[];
+  task_status?: TaskStatus | TaskStatus[];
+  priority?: TaskPriority | TaskPriority[];
   /** `YYYY-MM-DD`，含端点 */
   due_from?: string;
   /** 同上；早于 `due_from` 返回 400 invalid_date_range */

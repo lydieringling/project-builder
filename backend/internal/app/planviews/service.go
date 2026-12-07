@@ -3,6 +3,7 @@ package planviews
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -420,10 +421,13 @@ func (s *Service) today(ctx context.Context, actorID string) time.Time {
 // 全部按"查询参数"处理，因此取值非法一律 400 invalid_request：
 // 与 projects/tasks 的列表筛选保持一致（契约 2.5 把"未知筛选/排序字段"定为 400）。
 func ValidateFilter(filter Filter) error {
-	if filter.Project.Kind != nil && !domain.IsProjectKind(*filter.Project.Kind) {
-		return domain.ErrInvalidRequest.WithField("project_kind", "项目类型取值非法")
-	}
 	fields := map[string]string{}
+	for _, kind := range filter.Project.Kinds {
+		if !domain.IsProjectKind(kind) {
+			fields["project_kind"] = "项目类型取值非法"
+			break
+		}
+	}
 
 	checkUUID := func(value *string, name string) {
 		if value != nil && !idgen.IsUUID(*value) {
@@ -436,15 +440,20 @@ func ValidateFilter(filter Filter) error {
 	checkUUID(filter.Task.OwnerID, "task_owner_id")
 	checkUUID(filter.Task.MemberID, "task_member_id")
 
-	if filter.Project.Status != nil && !contains(filter.Project.Statuses(), *filter.Project.Status) {
+	if slices.ContainsFunc(filter.Project.Statuses, func(status string) bool {
+		return !slices.Contains(domain.ProjectStatuses, status)
+	}) {
 		fields["project_status"] = "项目状态取值非法"
 	}
-	if filter.Task.Status != nil && !contains(domain.TaskStatuses, *filter.Task.Status) {
+	if slices.ContainsFunc(filter.Task.Statuses, func(status string) bool {
+		return !slices.Contains(domain.TaskStatuses, status)
+	}) {
 		fields["task_status"] = "任务状态取值非法"
 	}
-	if filter.Task.Priority != nil {
-		if err := domain.ValidateTaskPriority(*filter.Task.Priority); err != nil {
+	for _, priority := range filter.Task.Priorities {
+		if err := domain.ValidateTaskPriority(priority); err != nil {
 			fields["priority"] = "优先级取值非法（只能是 0 低 / 1 普通 / 2 高 / 3 紧急）"
+			break
 		}
 	}
 	// 时间范围倒置是请求本身的问题，按契约 2.4 使用 400 invalid_date_range。
@@ -461,22 +470,6 @@ func ValidateFilter(filter Filter) error {
 		return domain.ErrInvalidRequest.WithFields(fields)
 	}
 	return nil
-}
-
-// Statuses 返回项目状态的合法取值集合。
-//
-// 直接复用 domain 的白名单：新增项目状态时，筛选与写入会同时生效，
-// 不会出现"能写不能筛"的漂移。
-func (f ProjectFilter) Statuses() []string { return domain.ProjectStatuses }
-
-// contains 报告白名单中是否含该取值。
-func contains(values []string, target string) bool {
-	for _, value := range values {
-		if value == target {
-			return true
-		}
-	}
-	return false
 }
 
 // groupNotFound 返回组内视图的"组不存在或不可见"。

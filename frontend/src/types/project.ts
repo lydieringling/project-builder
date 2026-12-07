@@ -102,6 +102,8 @@ export interface ProjectQueryBody {
   group_id?: string;
   status?: ProjectStatus;
   kind?: ProjectKind;
+  statuses?: ProjectStatus[];
+  kinds?: ProjectKind[];
   owner_id?: string;
   /** 包含匹配，大小写不敏感 */
   name?: string;

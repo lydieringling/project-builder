@@ -55,9 +55,11 @@ export interface GanttChartProps {
   onOpenProject?: (projectId: string) => void;
   activeTaskId?: string | null;
   emptyHint?: string;
+  fillHeight?: boolean;
+  scrollRef: React.RefObject<HTMLDivElement | null>;
+  initialScroll?: { left: number; top: number };
 }
 
-const LABEL_WIDTH = 300;
 const ROW_HEIGHT = 42;
 
 interface TaskRowLabelProps {
@@ -161,22 +163,27 @@ export default function GanttChart({
   onOpenProject,
   activeTaskId = null,
   emptyHint = '当前选择下没有可展示的任务。',
+  fillHeight = false,
+  scrollRef,
+  initialScroll,
 }: GanttChartProps) {
   const theme = useTheme();
-  const scrollRef = React.useRef<HTMLDivElement | null>(null);
+  const entryScroll = React.useRef(initialScroll);
   const finePointer = useMediaQuery('(pointer: fine)');
+  const narrow = useMediaQuery(theme.breakpoints.down('sm'));
+  const labelWidth = fillHeight && narrow ? 192 : 300;
   const [viewport, setViewport] = React.useState({ start: 0, end: 0 });
   const measure = React.useCallback(() => {
     const node = scrollRef.current;
-    if (node) setViewport({ start: node.scrollLeft, end: node.scrollLeft + Math.max(0, node.clientWidth - LABEL_WIDTH) });
-  }, []);
+    if (node) setViewport({ start: node.scrollLeft, end: node.scrollLeft + Math.max(0, node.clientWidth - labelWidth) });
+  }, [labelWidth, scrollRef]);
   React.useEffect(() => {
     const node = scrollRef.current;
     if (!node) return;
     measure();
     const observer = new ResizeObserver(measure); observer.observe(node);
     return () => observer.disconnect();
-  }, [measure, rows.length]);
+  }, [measure, rows.length, scrollRef]);
   const priorWindow = React.useRef<{ start: string; scale: GanttScale } | null>(null);
 
   const window = React.useMemo(
@@ -194,19 +201,26 @@ export default function GanttChart({
     const start = window.start.format('YYYY-MM-DD');
     const previous = priorWindow.current;
     priorWindow.current = { start, scale };
+    if (!previous && entryScroll.current) {
+      const { left, top } = entryScroll.current;
+      node.scrollTo(left, top);
+      entryScroll.current = undefined;
+      measure();
+      return;
+    }
     if (previous && previous.scale === scale) {
       node.scrollLeft += window.start.diff(previous.start, 'day') * -window.dayWidth;
       measure(); return;
     }
     if (window.todayIndex === null) { measure(); return; }
-    const viewportWidth = Math.max(0, node.clientWidth - LABEL_WIDTH);
+    const viewportWidth = Math.max(0, node.clientWidth - labelWidth);
     const todayOffset = window.todayIndex * window.dayWidth;
     node.scrollLeft =
       todayOffset < viewportWidth * 0.75
         ? 0
         : Math.max(0, todayOffset - viewportWidth * 0.35);
     measure();
-  }, [windowKey, window.dayWidth, window.todayIndex, window.start, scale, measure]);
+  }, [windowKey, window.dayWidth, window.todayIndex, window.start, scale, measure, scrollRef, labelWidth]);
 
   const headerHeight = scale === 'month' ? 40 : 70;
   const monthBandHeight = scale === 'month' ? 40 : 32;
@@ -219,8 +233,9 @@ export default function GanttChart({
   if (rows.length === 0) {
     return (
       <Box
+        ref={scrollRef}
         sx={{
-          height: 240,
+          height: fillHeight ? '100%' : 240,
           border: 1,
           borderColor: 'divider',
           borderRadius: 1,
@@ -244,15 +259,16 @@ export default function GanttChart({
       sx={{
         overflow: 'auto',
         // 比初版高约 100px：成员泳道/任务多时优先让图自己滚，避免只看得到 8–9 行
-        maxHeight: 'clamp(480px, calc(100dvh - 300px), 960px)',
+        ...(fillHeight
+          ? { flex: 1, minHeight: 0, borderRadius: 0 }
+          : { maxHeight: 'clamp(480px, calc(100dvh - 300px), 960px)', borderRadius: 1 }),
         border: 1,
         borderColor: 'divider',
-        borderRadius: 1,
         // 横向滚动条出现时不要把标签列顶掉
         scrollbarGutter: 'stable',
       }}
     >
-      <Box sx={{ minWidth: LABEL_WIDTH + window.width }}>
+      <Box sx={{ minWidth: labelWidth + window.width }}>
         {/* 表头：左侧标签与右侧时间轴都 sticky，纵向滚动时保持可见 */}
         <Box
           sx={{
@@ -267,7 +283,7 @@ export default function GanttChart({
         >
           <Box
             sx={{
-              width: LABEL_WIDTH,
+              width: labelWidth,
               flexShrink: 0,
               position: 'sticky',
               left: 0,
@@ -403,7 +419,7 @@ export default function GanttChart({
             >
               <Box
                 sx={{
-                  width: LABEL_WIDTH,
+                  width: labelWidth,
                   flexShrink: 0,
                   position: 'sticky',
                   left: 0,
