@@ -200,7 +200,7 @@ func (s *Service) Gantt(ctx context.Context, actorID, projectID string) (Gantt, 
 			taskPermission := domain.TaskPermission(task.ToDomain(), project, permission, member != nil)
 			if taskPermission != domain.PermNone {
 				visible = append(visible, TaskView{
-					Record: task, IsOverdue: domain.IsOverdue(task.EndDate, task.Status, today),
+					Record: task, IsOverdue: task.EndDate != nil && domain.IsOverdue(*task.EndDate, task.Status, today),
 					CanEdit: taskPermission.AtLeast(domain.PermWrite),
 				})
 			}
@@ -315,7 +315,7 @@ func (s *Service) assemble(
 		}
 		view := TaskView{
 			Record:    task,
-			IsOverdue: domain.IsOverdue(task.EndDate, task.Status, today),
+			IsOverdue: task.EndDate != nil && domain.IsOverdue(*task.EndDate, task.Status, today),
 			CanEdit:   taskPermission.AtLeast(domain.PermWrite),
 		}
 		visible = append(visible, view)

@@ -13,10 +13,10 @@ var (
 	TaskSort = listquery.NewSortSpec([]listquery.SortField{
 		{Name: "name", Column: "t.name"},
 		{Name: "status", Column: "t.status"},
-		{Name: "progress", Column: "t.progress"},
+		{Name: "progress", Column: "CASE WHEN t.end_date IS NOT NULL THEN t.progress END", NullsLast: true},
 		{Name: "priority", Column: "t.priority"},
 		{Name: "start_date", Column: "t.start_date"},
-		{Name: "end_date", Column: "t.end_date"},
+		{Name: "end_date", Column: "t.end_date", NullsLast: true},
 		{Name: "created_at", Column: "t.created_at"},
 		{Name: "updated_at", Column: "t.updated_at"},
 	}, "start_date", false, "t.id")

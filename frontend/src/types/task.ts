@@ -5,6 +5,7 @@
  */
 
 export type TaskStatus = 'not_started' | 'in_progress' | 'completed' | 'cancelled';
+export type TaskKind = 'scheduled' | 'open_ended';
 
 /** 0 低 / 1 普通 / 2 高 / 3 紧急 */
 export type TaskPriority = 0 | 1 | 2 | 3;
@@ -26,10 +27,11 @@ export interface Task {
   readonly description: string | null;
   readonly status: TaskStatus;
   /** 0–100 */
-  readonly progress: number;
+  readonly kind: TaskKind;
+  readonly progress: number | null;
   readonly priority: TaskPriority;
   readonly start_date: string;
-  readonly end_date: string;
+  readonly end_date: string | null;
   readonly is_milestone: boolean;
   /** 决定能否进组内视图 */
   readonly is_shared: boolean;
@@ -50,7 +52,8 @@ export interface CreateTaskBody {
   name: string;
   /** 建议恒传 */
   start_date?: string;
-  end_date?: string;
+  kind?: TaskKind;
+  end_date?: string | null;
   /** 空串按"未提供"处理 */
   description?: string | null;
   parent_id?: string | null;

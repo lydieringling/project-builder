@@ -83,10 +83,11 @@
 | `name`                      | string                   | 名称，1–200 字符（按 Unicode 码点计）                                                                                                                   |
 | `description`               | string\| null            | 描述，≤4000 字符；创建时传空串存`null`，更新时传空串存 `""`（见端点 4 备注）                                                                        |
 | `status`                    | string                   | `not_started` \| `in_progress` \| `completed` \| `cancelled`。**没有 `overdue`**：逾期是派生字段                                         |
-| `progress`                  | number                   | 0–100 整数有效进度：叶子手工、非叶子按直接下级汇总 |
+| `kind`                      | string                   | `scheduled` 有期限，`open_ended` 无期限 |
+| `progress`                  | number\| null            | 有期限任务为 0–100 整数；无期限任务为 `null` |
 | `has_children` | boolean | 只读；是否有未删除直接子任务，全取消下级仍为 true |
 | `priority`                  | number                   | `0` 低 / `1` 普通 / `2` 高 / `3` 紧急；数据库列没有 `CHECK`，取值集合完全由领域层保证，越界返回 `422`                                        |
-| `start_date` / `end_date` | string(date)             | `YYYY-MM-DD`；恒有 `end_date >= start_date`                                                                                                          |
+| `start_date` / `end_date` | string(date) \| null    | `YYYY-MM-DD`；无期限任务的 `end_date` 为 `null`，有期限任务结束日不得早于开始日 |
 | `is_milestone`              | boolean                  | 里程碑标记（纯展示语义，不改变日期或状态规则）                                                                                                           |
 | `is_shared`                 | boolean                  | 是否共享给归属工作组；**组内视图（含组内成员）看到任务的前提**                                                                                     |
 | `is_overdue`                | boolean                  | **派生**：`end_date < 今天` 且状态为 `not_started`/`in_progress`；已完成/已取消不算逾期。"今天"按**请求者时区**计算                    |
@@ -154,6 +155,8 @@
 
 有期限和无期限项目的任务写入共用权限与归档规则。已完成但未归档的项目仍可创建、复制和维护任务。任务写入按完整结构汇总项目状态，项目离开已完成时清除本轮归档计时。任务进度、截止日期、父子日期约束和提醒按任务自身规则处理。
 
+无期限任务必须属于无期限项目，并作为独立顶层任务创建。它不能设为里程碑。创建后类型固定，可用普通 `PATCH /tasks/{id}` 修改开始日期及四种状态。写入百分比、非空结束日期或使用双端日期接口会返回 `422`。复制保留类型，新任务从 `not_started` 开始。无期限任务参与项目状态汇总，适用成员与开始日期提醒。
+
 ## 1. `POST /api/v1/projects/{project_id}/tasks`
 
 **用途**：在项目下创建任务，创建者在同一事务内成为任务持有者与成员。
@@ -172,6 +175,7 @@
 | 字段             | 类型                | 必填                | 约束                                               | 说明                            |
 | ---------------- | ------------------- | ------------------- | -------------------------------------------------- | ------------------------------- |
 | `name`         | string              | 是                  | 去首尾空白后非空，1–200 字符                      | 任务名称                        |
+| `kind`         | string              | 否                  | `scheduled` / `open_ended`                        | 省略按有期限处理                |
 | `start_date`   | string(date)        | 否（见备注）        | `YYYY-MM-DD`，不得晚于 `end_date`              | 开始日期                        |
 | `end_date`     | string(date)        | 否（见备注）        | `YYYY-MM-DD`，不得早于 `start_date`            | 结束日期                        |
 | `description`  | string\| null       | 否                  | ≤4000 字符；空串按"未提供"处理（存`null`）      | 描述                            |
@@ -180,7 +184,7 @@
 | `is_milestone` | boolean             | 否（默认`false`） | —                                                 | 里程碑标记                      |
 | `is_shared`    | boolean             | 否（默认`false`） | —                                                 | 是否共享给归属工作组            |
 
-**请求体不接受 `status`、`progress`**：新任务固定 `status = not_started`、`progress = 0`（与需求文档 5.4 一致）。带这两个字段会因"契约未定义"返回 `422`。
+新任务状态为 `not_started`，有期限任务初始进度为 0，无期限任务进度为 `null`。创建无期限任务时必须提供 `start_date`，`end_date` 可省略或传 `null`。`status` 和 `progress` 不属于创建请求字段。
 
 请求体示例：
 

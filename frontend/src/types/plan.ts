@@ -48,7 +48,7 @@ export interface PlanTaskMember {
   readonly role: 'owner' | 'member';
 }
 
-export interface PlanTask {
+interface PlanTaskFields {
   readonly has_children: boolean;
   readonly id: string;
   readonly project_id: string;
@@ -56,10 +56,8 @@ export interface PlanTask {
   readonly name: string;
   readonly description: string | null;
   readonly status: TaskStatus;
-  readonly progress: number;
   readonly priority: TaskPriority;
   readonly start_date: string;
-  readonly end_date: string;
   readonly is_milestone: boolean;
   readonly is_shared: boolean;
   readonly is_overdue: boolean;
@@ -72,6 +70,18 @@ export interface PlanTask {
   readonly updated_by_name: string | null;
   readonly updated_at: string;
 }
+
+export type ScheduledPlanTask = PlanTaskFields & {
+  readonly kind: 'scheduled';
+  readonly end_date: string;
+  readonly progress: number;
+};
+
+export type PlanTask = ScheduledPlanTask | PlanTaskFields & {
+  readonly kind: 'open_ended';
+  readonly end_date: null;
+  readonly progress: null;
+};
 
 export interface PlanSummary {
   readonly project_count: number;

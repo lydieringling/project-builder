@@ -12,6 +12,18 @@ const (
 	TaskDescriptionMaxLength = 4000
 )
 
+const (
+	TaskKindScheduled = "scheduled"
+	TaskKindOpenEnded = "open_ended"
+)
+
+func TaskKindForEndDate(endDate *time.Time) string {
+	if endDate == nil {
+		return TaskKindOpenEnded
+	}
+	return TaskKindScheduled
+}
+
 // 优先级稳定机器值。
 //
 // 需求文档 5.4 描述为"低、普通、高、紧急"。数据库列是 INTEGER 且没有 CHECK 约束，

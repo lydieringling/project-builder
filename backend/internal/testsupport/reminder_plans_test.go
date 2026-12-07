@@ -540,7 +540,7 @@ func TestP02LegacyUpgradeAndRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	version, dirty, err := migrator.Version()
-	if err != nil || version != 15 || dirty {
+	if err != nil || version != 16 || dirty {
 		t.Fatal(version, dirty, err)
 	}
 }

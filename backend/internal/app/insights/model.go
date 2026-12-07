@@ -19,9 +19,9 @@ type State struct {
 	Name        string   `json:"name"`
 	ProjectName string   `json:"project_name"`
 	Status      string   `json:"status"`
-	Progress    int      `json:"progress"`
+	Progress    *int     `json:"progress"`
 	StartDate   string   `json:"start_date"`
-	EndDate     string   `json:"end_date"`
+	EndDate     *string  `json:"end_date"`
 	HasChildren bool     `json:"has_children"`
 	Deleted     bool     `json:"deleted"`
 	Shared      bool     `json:"is_shared"`
@@ -34,6 +34,29 @@ type State struct {
 }
 
 func (s State) Open() bool { return s.Status == "not_started" || s.Status == "in_progress" }
+
+func (s *State) UnmarshalJSON(data []byte) error {
+	type snapshot State
+	if err := json.Unmarshal(data, (*snapshot)(s)); err != nil {
+		return err
+	}
+	// The stored snapshot uses the task's internal rollup value.
+	if s.EndDate == nil {
+		s.Progress = nil
+	}
+	return nil
+}
+
+func (s State) deadline() string {
+	if s.EndDate == nil {
+		return ""
+	}
+	return *s.EndDate
+}
+
+func (s State) dueBefore(date string) bool {
+	return s.EndDate != nil && *s.EndDate < date
+}
 
 type Event struct {
 	ID        int64     `json:"id"`
@@ -108,7 +131,7 @@ func classify(e Event) string {
 		}
 		return "status"
 	}
-	if a.EndDate != b.EndDate || a.StartDate != b.StartDate {
+	if a.deadline() != b.deadline() || a.StartDate != b.StartDate {
 		return "rescheduled"
 	}
 	x, _ := json.Marshal(a.Members)
@@ -259,7 +282,7 @@ func buildReport(f Filter, events []Event, current []State, coverage, asOf time.
 		}
 		if s.Open() {
 			r.Metrics.Open++
-			if s.EndDate < until.In(loc).Add(-time.Nanosecond).Format("2006-01-02") {
+			if s.dueBefore(until.In(loc).Add(-time.Nanosecond).Format("2006-01-02")) {
 				r.Metrics.Overdue++
 				r.Attention = append(r.Attention, s)
 			}
@@ -283,7 +306,7 @@ func buildReport(f Filter, events []Event, current []State, coverage, asOf time.
 		nextEnd = end.AddDate(0, (end.Year()-start.Year())*12+int(end.Month()-start.Month()), 0)
 	}
 	for _, s := range current {
-		if f.matches(&s) && s.Open() && s.EndDate >= end.Format("2006-01-02") && s.EndDate < nextEnd.Format("2006-01-02") {
+		if f.matches(&s) && s.Open() && s.deadline() >= end.Format("2006-01-02") && s.dueBefore(nextEnd.Format("2006-01-02")) {
 			r.Next = append(r.Next, s)
 		}
 	}
@@ -310,8 +333,8 @@ func buildReport(f Filter, events []Event, current []State, coverage, asOf time.
 	sortBreak(r.Projects)
 	for _, list := range [][]State{r.Achievements, r.Attention, r.Next} {
 		sort.Slice(list, func(i, j int) bool {
-			if list[i].EndDate != list[j].EndDate {
-				return list[i].EndDate < list[j].EndDate
+			if list[i].deadline() != list[j].deadline() {
+				return list[j].EndDate == nil || list[i].dueBefore(list[j].deadline())
 			}
 			return list[i].ID < list[j].ID
 		})

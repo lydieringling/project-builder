@@ -71,7 +71,7 @@ type Candidate struct {
 	Progress    int
 	OwnerNames  string
 	StartDate   time.Time
-	EndDate     time.Time
+	EndDate     *time.Time
 }
 
 // Recipient 是候选任务的收件人及其时区。

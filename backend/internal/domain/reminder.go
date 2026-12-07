@@ -199,19 +199,22 @@ func ReminderKindLabel(kind string) string {
 }
 
 // ReminderReason 返回邮件正文里的"提醒原因"一句话。
-func ReminderReason(kind string, startDate, endDate time.Time) string {
+func ReminderReason(kind string, startDate time.Time, endDate *time.Time) string {
 	switch kind {
 	case ReminderKindAssigned:
 		return "你被加入了该任务"
 	case ReminderKindStartSoon:
 		return fmt.Sprintf("任务将在 %s 开始", startDate.Format(DateLayout))
 	case ReminderKindDueSoon:
-		return fmt.Sprintf("任务将在 %s 到期", endDate.Format(DateLayout))
+		if endDate != nil {
+			return fmt.Sprintf("任务将在 %s 到期", endDate.Format(DateLayout))
+		}
 	case ReminderKindOverdue:
-		return fmt.Sprintf("任务的到期日 %s 已过", endDate.Format(DateLayout))
+		if endDate != nil {
+			return fmt.Sprintf("任务的到期日 %s 已过", endDate.Format(DateLayout))
+		}
 	case ReminderKindOwnerChanged:
 		return "你已成为该任务的持有者"
-	default:
-		return "任务有新进展"
 	}
+	return "任务有新进展"
 }

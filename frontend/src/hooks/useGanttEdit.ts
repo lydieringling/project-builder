@@ -79,7 +79,7 @@ export function useGanttEdit(viewKey: string, available: boolean, reload: () => 
     };
   }, [cancel]);
   const begin: GanttEditController['begin'] = (task, rowId, operation, element, direct = false) => {
-    if (!available || state.current.phase !== 'ready' || !task.can_edit || (operation === 'progress' && !canEditProgress(task))) return null;
+    if (!available || state.current.phase !== 'ready' || task.kind !== 'scheduled' || !task.can_edit || (operation === 'progress' && !canEditProgress(task))) return null;
     source.current = element;
     sourceRow.current = rowId;
     const value = makeGanttDraft(task, rowId, operation, viewKey);

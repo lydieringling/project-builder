@@ -154,7 +154,7 @@ type TaskRecord struct {
 	Progress    int
 	Priority    int
 	StartDate   time.Time
-	EndDate     time.Time
+	EndDate     *time.Time
 	IsMilestone bool
 	IsShared    bool
 	DeletedAt   *time.Time
@@ -181,7 +181,6 @@ func (r TaskRecord) ToDomain() domain.Task {
 		Progress:    r.Progress,
 		Priority:    r.Priority,
 		StartDate:   r.StartDate,
-		EndDate:     r.EndDate,
 		IsMilestone: r.IsMilestone,
 		IsShared:    r.IsShared,
 		DeletedAt:   r.DeletedAt,

@@ -209,10 +209,16 @@ func (s *Service) RenderMessage(item DispatchItem) mail.Message {
 	if candidate.OwnerNames != "" {
 		fmt.Fprintf(&context, "负责人：%s\n", candidate.OwnerNames)
 	}
-	fmt.Fprintf(&context, "计划周期：%s ~ %s\n",
-		candidate.StartDate.Format(domain.DateLayout), candidate.EndDate.Format(domain.DateLayout))
+	if candidate.EndDate == nil {
+		fmt.Fprintf(&context, "计划周期：%s 开始 · 无期限\n", domain.FormatDate(candidate.StartDate))
+	} else {
+		fmt.Fprintf(&context, "计划周期：%s ~ %s\n",
+			domain.FormatDate(candidate.StartDate), domain.FormatDate(*candidate.EndDate))
+	}
 	fmt.Fprintf(&context, "状态：%s\n", taskStatusLabel(candidate.Status))
-	fmt.Fprintf(&context, "进度：%d%%\n", candidate.Progress)
+	if candidate.EndDate != nil {
+		fmt.Fprintf(&context, "进度：%d%%\n", candidate.Progress)
+	}
 	if link := domain.ReminderTaskURL(s.urlTemplate, candidate.ProjectID, candidate.TaskID); link != "" {
 		fmt.Fprintf(&context, "任务链接：%s\n", link)
 	}

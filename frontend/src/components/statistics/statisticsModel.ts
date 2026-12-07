@@ -26,7 +26,7 @@ export function statisticsRangeError(from: string, to: string, today?: string) {
   return '';
 }
 export function dueBucket(task: PlanTask, today: string): number | null {
-  if (!isOpen(task)) return null;
+  if (!isOpen(task) || task.end_date === null) return null;
   if (task.is_overdue) return 0;
   const days = dayDistance(task.end_date, today);
   if (days < 0 || !Number.isFinite(days)) return null;
@@ -49,7 +49,8 @@ export function statisticsScope(projects: readonly PlanProject[], tasks: readonl
   const baseProjects = projects.filter(project => !projectId || project.id === projectId);
   const ids = new Set(baseProjects.map(project => project.id));
   const leaves = leafTasks(tasks).filter(task => ids.has(task.project_id));
-  const filtered = leaves.filter(task => (!from || task.end_date >= from) && (!to || task.end_date <= to));
+  const filtered = leaves.filter(task => (!from && !to)
+    || (task.end_date !== null && (!from || task.end_date >= from) && (!to || task.end_date <= to)));
   const hits = new Set(filtered.map(task => task.project_id));
   return { leaves, tasks: filtered, projects: from || to ? baseProjects.filter(project => hits.has(project.id)) : baseProjects };
 }
@@ -67,12 +68,12 @@ export function memberDistribution(leaves: readonly PlanTask[], filtered: readon
 }
 export function reportText(scope: string, tasks: readonly PlanTask[], projectCount: number, readAt: string, today: string, origin: string, notes: string[] = []) {
   const m = taskMetrics(tasks);
-  const attention = tasks.filter(isOpen).sort((a, b) => a.end_date.localeCompare(b.end_date) || a.id.localeCompare(b.id));
+  const attention = tasks.filter(isOpen).sort((a, b) => (a.end_date ?? '9999-12-31').localeCompare(b.end_date ?? '9999-12-31') || a.id.localeCompare(b.id));
   return ['Worklane 数据统计', scope, `最近成功读取：${readAt}`, '口径：当前可见叶子任务；日期范围按截止日期，不是历史完成期间。',
     `涉及项目 ${projectCount}；叶子任务 ${m.total}；已完成 ${m.status.completed}；未完成 ${m.open}；逾期 ${m.overdue}；已取消 ${m.status.cancelled}。`,
     ...notes,
     `未完成到期分布（今天 ${today}）：${DUE_LABELS.map((label, i) => `${label} ${tasks.filter(t => dueBucket(t, today) === i).length}`).join('；')}。`,
-    '需关注任务（按截止日期）：', ...attention.slice(0, 5).map(t => `- ${t.name} · ${t.end_date}${t.is_overdue ? ' · 逾期' : ''}\n  ${origin}/projects/${t.project_id}?taskId=${t.id}`),
+    '需关注任务（按截止日期）：', ...attention.slice(0, 5).map(t => `- ${t.name} · ${t.end_date ?? '无期限'}${t.is_overdue ? ' · 逾期' : ''}\n  ${origin}/projects/${t.project_id}?taskId=${t.id}`),
     ...(attention.length > 5 ? [`另有 ${attention.length - 5} 条未完成任务未列出。`] : []),
     '成员参与任务可重复计入不同成员，不代表工时或效率。链接按接收者权限实时读取。'].join('\n');
 }

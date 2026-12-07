@@ -183,19 +183,19 @@ func (h *Handler) read(c *gin.Context) {
 			status[s.Status]++
 			if s.Open() {
 				open++
-				if s.EndDate < today {
+				if s.dueBefore(today) {
 					overdue++
 				}
-				if s.EndDate >= today && s.EndDate <= now.In(loc).AddDate(0, 0, 7).Format("2006-01-02") {
+				if s.deadline() >= today && s.deadline() <= now.In(loc).AddDate(0, 0, 7).Format("2006-01-02") {
 					soon++
 				}
 				for i := range points {
-					if s.EndDate == points[i].Date {
+					if s.deadline() == points[i].Date {
 						points[i].Created++
 					}
 				}
 			}
-			if s.Milestone && s.Open() && s.EndDate <= now.In(loc).AddDate(0, 0, 30).Format("2006-01-02") {
+			if s.Milestone && s.Open() && s.dueBefore(now.In(loc).AddDate(0, 0, 31).Format("2006-01-02")) {
 				milestones = append(milestones, s)
 			}
 		}
@@ -266,7 +266,7 @@ func (h *Handler) read(c *gin.Context) {
 			}
 		}
 		for _, s := range states {
-			if f.matches(&s) && s.Open() && (metric == "open" || s.EndDate < r.ObservedUntil.In(loc).Add(-time.Nanosecond).Format("2006-01-02")) {
+			if f.matches(&s) && s.Open() && (metric == "open" || s.dueBefore(r.ObservedUntil.In(loc).Add(-time.Nanosecond).Format("2006-01-02"))) {
 				items = append(items, s)
 			}
 		}

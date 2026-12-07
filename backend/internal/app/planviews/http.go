@@ -118,10 +118,11 @@ type taskResponse struct {
 	Name        string  `json:"name"`
 	Description *string `json:"description"`
 	Status      string  `json:"status"`
-	Progress    int     `json:"progress"`
+	Kind        string  `json:"kind"`
+	Progress    *int    `json:"progress"`
 	Priority    int     `json:"priority"`
 	StartDate   string  `json:"start_date"`
-	EndDate     string  `json:"end_date"`
+	EndDate     *string `json:"end_date"`
 	IsMilestone bool    `json:"is_milestone"`
 	IsShared    bool    `json:"is_shared"`
 	IsOverdue   bool    `json:"is_overdue"`
@@ -222,10 +223,10 @@ func newTaskResponse(view TaskView) taskResponse {
 		Name:          record.Name,
 		Description:   record.Description,
 		Status:        record.Status,
-		Progress:      record.Progress,
+		Kind:          domain.TaskKindForEndDate(record.EndDate),
 		Priority:      record.Priority,
 		StartDate:     domain.FormatDate(record.StartDate),
-		EndDate:       domain.FormatDate(record.EndDate),
+		EndDate:       domain.FormatOptionalDate(record.EndDate),
 		IsMilestone:   record.IsMilestone,
 		IsShared:      record.IsShared,
 		IsOverdue:     view.IsOverdue,
@@ -236,6 +237,9 @@ func newTaskResponse(view TaskView) taskResponse {
 		UpdatedAt:     domain.FormatTimestamp(record.UpdatedAt),
 	}
 
+	if record.EndDate != nil {
+		response.Progress = &record.Progress
+	}
 	for _, member := range record.Members {
 		response.Members = append(response.Members, memberResponse{
 			UserID:          member.UserID,

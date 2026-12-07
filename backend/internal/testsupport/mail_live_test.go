@@ -122,7 +122,7 @@ func TestLiveSMTPTemplates(t *testing.T) {
 	for _, kind := range kinds {
 		previews = append(previews, preview.RenderMessage(reminders.DispatchItem{
 			Record:    reminders.Record{Kind: kind, RecipientEmail: to},
-			Candidate: reminders.Candidate{TaskID: task, TaskName: "真实邮件验收：中文主题与进度 40%", ProjectID: project, ProjectName: "Worklane 真实邮件模板验收", Status: "in_progress", Progress: 40, OwnerNames: "Worklane 邮件验收（隔离测试账号）", StartDate: reminderDate(t, "2026-10-26"), EndDate: reminderDate(t, "2026-10-30")},
+			Candidate: reminders.Candidate{TaskID: task, TaskName: "真实邮件验收：中文主题与进度 40%", ProjectID: project, ProjectName: "Worklane 真实邮件模板验收", Status: "in_progress", Progress: 40, OwnerNames: "Worklane 邮件验收（隔离测试账号）", StartDate: reminderDate(t, "2026-10-26"), EndDate: new(reminderDate(t, "2026-10-30"))},
 		}))
 	}
 	for _, message := range previews {

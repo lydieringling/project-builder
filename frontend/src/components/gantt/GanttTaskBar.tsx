@@ -4,7 +4,7 @@ import Box from '@mui/material/Box';
 import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
 import { useTheme } from '@mui/material/styles';
-import type { PlanTask } from '@/types/plan';
+import type { ScheduledPlanTask } from '@/types/plan';
 import type { GanttEditController } from '@/hooks/useGanttEdit';
 import { barGeometry, type GanttTimeWindow } from './ganttModel';
 import { canEditProgress, DATE_HANDLE_GAP, DATE_HANDLE_WIDTH, DRAG_THRESHOLD, ganttEditHandles,
@@ -23,7 +23,7 @@ interface PointerSession {
 }
 
 export interface GanttTaskBarProps {
-  task: PlanTask;
+  task: ScheduledPlanTask;
   rowId: string;
   window: GanttTimeWindow;
   active: boolean;

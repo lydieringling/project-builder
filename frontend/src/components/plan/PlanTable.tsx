@@ -157,7 +157,7 @@ export default function PlanTable({
       valueGetter: (_, row) => rowData(row).progress,
       valueFormatter: (value: number | null, row) => value == null && isProjectRow(row)
         ? `不适用 · 在办 ${row.project.open_task_count ?? 0} · 里程碑 ${row.project.milestone_count ?? 0}`
-        : `${value}%`,
+        : value == null ? '不适用' : `${value}%`,
       renderCell: ({ row, value }) => value == null && isProjectRow(row)
         ? <Stack sx={{ height: '100%', justifyContent: 'center' }}>
           <CellText muted>不适用</CellText>
@@ -165,7 +165,7 @@ export default function PlanTable({
             在办 {row.project.open_task_count} · 里程碑 {row.project.milestone_count}
           </Typography>
         </Stack>
-        : <ProgressCell value={value} />,
+        : value == null ? <CellText muted>不适用</CellText> : <ProgressCell value={value} />,
     },
     {
       field: 'start_date', headerName: '开始', width: 98,

@@ -24,7 +24,7 @@ func TestProjectPlansBrowser(t *testing.T) {
 	h.AddGroupMember(t, owner, otherGroup, guest.UserID)
 	project := Str(lifecycleProject(t, owner, group, "甲计划项目", "", "2026-10-01", "2026-10-21"), "id")
 	readOnly := createProjectWithVisibility(t, h, owner, group, "乙只读项目", "group_readonly")
-	openEnded := Str(lifecycleProject(t, owner, group, "持续支持项目", "open_ended", "2000-01-01", nil), "id")
+	openEnded := Str(lifecycleProject(t, owner, group, "持续支持项目", "open_ended", "2026-10-12", nil), "id")
 	openTask := h.CreateTask(t, owner, openEnded, "支持项目当前事项", "2026-10-10", "2026-10-15")
 	empty := Str(lifecycleProject(t, owner, otherGroup, "未排期支持项目", "open_ended", "2040-01-01", nil), "id")
 	archived := createProjectWithVisibility(t, h, owner, otherGroup, "已归档验收项目", "group_editable")

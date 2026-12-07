@@ -214,10 +214,11 @@ type CreateInput struct {
 	ProjectID   string
 	CreatorID   string
 	Name        string
+	Kind        string
 	Description *string
 	ParentID    *string
 	StartDate   time.Time
-	EndDate     time.Time
+	EndDate     *time.Time
 	Priority    *int
 	IsMilestone *bool
 	IsShared    *bool
@@ -246,18 +247,41 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (TaskRecord, error
 		return TaskRecord{}, domain.ErrPermissionDenied
 	}
 
+	var end time.Time
+	switch in.Kind {
+	case "", domain.TaskKindScheduled:
+		if in.EndDate != nil {
+			end = *in.EndDate
+		}
+		in.EndDate = &end
+	case domain.TaskKindOpenEnded:
+		switch {
+		case project.Kind != domain.ProjectKindOpenEnded:
+			return TaskRecord{}, domain.ErrValidation.WithField("kind", "只有无期限项目可以创建无期限任务")
+		case in.StartDate.IsZero():
+			return TaskRecord{}, domain.ErrValidation.WithField("start_date", "无期限任务须指定开始日期")
+		case in.EndDate != nil:
+			return TaskRecord{}, domain.ErrValidation.WithField("end_date", "无期限任务的结束日期必须为空")
+		case in.IsMilestone != nil && *in.IsMilestone:
+			return TaskRecord{}, domain.ErrValidation.WithField("is_milestone", "无期限任务不能设为里程碑")
+		}
+		// 复用创建校验。无期限任务的实际结束日期仍保存为 NULL。
+		end = in.StartDate
+	default:
+		return TaskRecord{}, domain.ErrValidation.WithField("kind", "任务类型必须为 scheduled 或 open_ended")
+	}
 	normalized, fields := domain.NormalizeTaskCreate(domain.TaskInput{
 		Name:        in.Name,
 		Description: in.Description,
 		ParentID:    in.ParentID,
 		StartDate:   in.StartDate,
-		EndDate:     in.EndDate,
+		EndDate:     end,
 		Priority:    in.Priority,
 		IsMilestone: in.IsMilestone,
 		IsShared:    in.IsShared,
 	})
 	// 日期区间倒置必须返回 400 invalid_date_range，而不是 422。
-	if dateErr := domain.ProjectDateRangeError(in.StartDate, in.EndDate); dateErr != nil {
+	if dateErr := domain.ProjectDateRangeError(in.StartDate, end); dateErr != nil {
 		return TaskRecord{}, dateErr
 	}
 	if len(fields) > 0 {
@@ -266,6 +290,9 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (TaskRecord, error
 
 	// 层级与日期覆盖校验：父任务必须同项目、未删除、且自身深度不超过上限。
 	if normalized.ParentID != nil {
+		if in.Kind == domain.TaskKindOpenEnded {
+			return TaskRecord{}, domain.ErrValidation.WithField("parent_id", "无期限任务必须为顶层任务")
+		}
 		if err := s.validateParent(ctx, "", *normalized.ParentID, in.ProjectID,
 			normalized.StartDate, normalized.EndDate); err != nil {
 			return TaskRecord{}, err
@@ -306,7 +333,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (TaskRecord, error
 		Progress:    0,
 		Priority:    priority,
 		StartDate:   normalized.StartDate,
-		EndDate:     normalized.EndDate,
+		EndDate:     in.EndDate,
 		IsMilestone: isMilestone,
 		IsShared:    isShared,
 		MemberID:    memberID,
@@ -505,35 +532,47 @@ func (s *Service) Update(ctx context.Context, in UpdateInput) (TaskRecord, error
 	}
 	end := record.EndDate
 	if in.EndDate != nil {
-		end = *in.EndDate
+		end = in.EndDate
 	}
-	if err := domain.ValidateDateRange(start, end); err != nil {
+	if record.EndDate == nil {
+		switch {
+		case in.EndDate != nil:
+			return TaskRecord{}, domain.ErrValidation.WithField("end_date", "无期限任务的结束日期必须为空")
+		case in.Progress != nil:
+			return TaskRecord{}, domain.ErrValidation.WithField("progress", "无期限任务通过状态更新")
+		case in.IsMilestone != nil && *in.IsMilestone:
+			return TaskRecord{}, domain.ErrValidation.WithField("is_milestone", "无期限任务不能设为里程碑")
+		case in.ParentIDSet && normalized.ParentID != nil:
+			return TaskRecord{}, domain.ErrValidation.WithField("parent_id", "无期限任务必须为顶层任务")
+		case start.IsZero():
+			return TaskRecord{}, domain.ErrValidation.WithField("start_date", "无期限任务须指定开始日期")
+		}
+	} else if err := domain.ValidateDateRange(start, *end); err != nil {
 		return TaskRecord{}, err
 	}
 
 	// 状态与进度保持一致：显式设置了进度但没给状态时，按进度推导状态。
 	status := normalized.Status
 	progress := normalized.Progress
-	if progress != nil && status == nil {
+	if record.EndDate == nil && status != nil {
+		value := 0
+		if *status == domain.TaskStatusCompleted {
+			value = 100
+		}
+		progress = &value
+	} else if progress != nil && status == nil {
 		derived := domain.ProgressStatus(*progress)
 		status = &derived
 	}
 
 	// 父任务变更需要重做层级与区间校验（含循环引用检测）。
+	parentID := record.ParentID
 	if in.ParentIDSet {
-		if normalized.ParentID != nil {
-			if err := s.validateParent(ctx, in.TaskID, *normalized.ParentID,
-				record.ProjectID, start, end); err != nil {
-				return TaskRecord{}, err
-			}
-		}
-	} else if in.StartDate != nil || in.EndDate != nil {
-		// 日期变化时，若已有父任务，必须重新确认仍落在父任务区间内。
-		if record.ParentID != nil {
-			if err := s.validateParent(ctx, in.TaskID, *record.ParentID,
-				record.ProjectID, start, end); err != nil {
-				return TaskRecord{}, err
-			}
+		parentID = normalized.ParentID
+	}
+	if end != nil && parentID != nil && (in.ParentIDSet || in.StartDate != nil || in.EndDate != nil) {
+		if err := s.validateParent(ctx, in.TaskID, *parentID, record.ProjectID, start, *end); err != nil {
+			return TaskRecord{}, err
 		}
 	}
 
@@ -603,6 +642,9 @@ func (s *Service) UpdateDates(ctx context.Context, in UpdateDatesInput) (TaskRec
 		return TaskRecord{}, domain.ErrPermissionDenied
 	}
 
+	if record.EndDate == nil {
+		return TaskRecord{}, domain.ErrValidation.WithField("end_date", "请通过编辑任务修改无期限任务的开始日期")
+	}
 	if err := domain.ValidateDateRange(in.StartDate, in.EndDate); err != nil {
 		return TaskRecord{}, err
 	}
@@ -745,8 +787,21 @@ func (s *Service) Copy(ctx context.Context, in CopyInput) (TaskRecord, bool, err
 	}
 
 	copied := domain.ApplyTaskCopy(source.ToDomain(), normalized)
-	if err := domain.ValidateDateRange(copied.StartDate, copied.EndDate); err != nil {
-		return TaskRecord{}, false, err
+	var endDate *time.Time
+	if source.EndDate == nil {
+		if in.EndDate != nil {
+			return TaskRecord{}, false, domain.ErrValidation.WithField("end_date", "无期限任务的结束日期必须为空")
+		}
+		if copied.StartDate.IsZero() {
+			return TaskRecord{}, false, domain.ErrValidation.WithField("start_date", "无期限任务须指定开始日期")
+		}
+		copied.Status = domain.TaskStatusNotStarted
+		copied.Progress = 0
+	} else {
+		if err := domain.ValidateDateRange(copied.StartDate, copied.EndDate); err != nil {
+			return TaskRecord{}, false, err
+		}
+		endDate = &copied.EndDate
 	}
 
 	taskID, err := s.ids.UUID()
@@ -770,7 +825,7 @@ func (s *Service) Copy(ctx context.Context, in CopyInput) (TaskRecord, bool, err
 		Progress:    copied.Progress,
 		Priority:    copied.Priority,
 		StartDate:   copied.StartDate,
-		EndDate:     copied.EndDate,
+		EndDate:     endDate,
 		IsMilestone: copied.IsMilestone,
 		IsShared:    copied.IsShared,
 		MemberID:    memberID,
@@ -1020,6 +1075,9 @@ func (s *Service) validateParent(ctx context.Context, childID, parentID, project
 	parent, err := s.repo.FindTaskByID(ctx, parentID, false)
 	if err != nil {
 		return err
+	}
+	if parent.EndDate == nil {
+		return domain.ErrValidation.WithField("parent_id", "无期限任务不能作为父任务")
 	}
 
 	// 祖先链同时用于计算父任务深度与检测循环引用。

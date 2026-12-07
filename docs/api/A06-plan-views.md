@@ -196,10 +196,11 @@ GET /api/v1/plan-views/personal?project_status=in_progress&project_status=paused
 | `name` | string | 任务名称 |
 | `description` | string \| null | 任务说明 |
 | `status` | string | `not_started` / `in_progress` / `completed` / `cancelled`（**没有 `overdue`**：逾期是派生字段） |
-| `progress` | integer | 0–100 有效进度；叶子手工、父任务汇总 |
+| `kind` | string | `scheduled` 或 `open_ended` |
+| `progress` | integer \| null | 有期限任务为 0–100；无期限任务为 `null` |
 | `has_children` | boolean | 只读结构标志；全取消的未删除下级仍计入 |
 | `priority` | integer | `0` 低 / `1` 普通 / `2` 高 / `3` 紧急 |
-| `start_date` / `end_date` | string | 自然日 `YYYY-MM-DD` |
+| `start_date` / `end_date` | string \| null | 自然日 `YYYY-MM-DD`，无期限任务结束日为 `null` |
 | `is_milestone` | boolean | 是否里程碑 |
 | `is_shared` | boolean | 是否已共享给工作组（决定它能否进入组内视图） |
 | `is_overdue` | boolean | 派生：`end_date < 今天` 且状态为 `not_started` / `in_progress`；「今天」按**请求者时区**计算 |

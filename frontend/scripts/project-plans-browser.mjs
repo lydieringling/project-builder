@@ -106,10 +106,11 @@ try {
     const ok = button('确定');
     if (await evaluate(`Boolean(${ok})`)) await click(ok);
   }
-  async function select(label, option) {
-    await wait(`Boolean(${named(label)})`);
+  async function select(label, option, root = 'document') {
+    const field = named(label, root);
+    await wait(`Boolean(${field})`);
     await wait(`!document.querySelector('[role=listbox]')`);
-    await evaluate(`${named(label)}.focus()`);
+    await evaluate(`${field}.focus()`);
     await key('ArrowDown', 40);
     const item = `[...document.querySelectorAll('[role=option]')].find(el => el.textContent.trim() === ${q(option)})`;
     await wait(`Boolean(${item})`);
@@ -309,16 +310,30 @@ try {
   checkpoint = 'open-ended project chart and lifecycle controls';
   await login(env.PLANS_OWNER);
   const projectBar = (name) => `[...document.querySelectorAll('button[aria-label="打开项目 ${name}"]')].find(el => el.textContent.includes('无期限'))`;
-  const spansTimeline = (name, width) => `(() => {
-    const bar = ${projectBar(name)};
-    const row = bar?.closest('[data-gantt-row]');
-    const axis = row?.closest('[data-gantt-scroll]').querySelector('[data-gantt-axis]');
-    return axis?.offsetWidth === ${width} && bar.offsetWidth === row.clientWidth - row.firstElementChild.offsetWidth && bar.offsetLeft === 0;
+  const alignedToStart = (selector, date) => `(() => {
+    const bar = ${selector};
+    const axis = bar?.closest('[data-gantt-scroll]').querySelector('[data-gantt-axis]');
+    const tick = axis?.querySelector('[data-gantt-date="' + ${q(date)} + '"]');
+    if (!tick) return false;
+    const bounds = bar.getBoundingClientRect();
+    return Math.abs(bounds.left - tick.getBoundingClientRect().left) < 1
+      && Math.abs(bounds.right - bar.parentElement.getBoundingClientRect().right) < 1;
+  })()`;
+  const supportProjectBar = projectBar('持续支持项目');
+  const openProjectStartsOn = alignedToStart(supportProjectBar, '2026-10-12');
+  const axisDays = 'document.querySelectorAll("[data-gantt-axis] [data-gantt-date]")';
+  const partialWeekFits = `(() => {
+    const [first, monday] = ${axisDays};
+    if (first?.dataset.ganttDate !== '2026-10-03' || monday?.dataset.ganttDate !== '2026-10-05') return false;
+    return Math.abs(first.getBoundingClientRect().right - monday.getBoundingClientRect().left) < 1 &&
+      first.title === '2026-10-03' && first.textContent === '' && monday.textContent === '10/5';
   })()`;
   await go('/gantt?projectId=' + env.PLANS_OPEN_ENDED);
   await check(`${bodyShows('无期限 · 未开始')} && ${bodyShows('总体进度不适用')}`);
+  await click(button('周'));
+  await check(partialWeekFits);
   await click(button('日'));
-  await check(spansTimeline('持续支持项目', 12 * 34));
+  await check(openProjectStartsOn);
   await screenshot('open-ended-gantt-desktop');
   const previewClose = 'button[aria-label="关闭进度预览"]';
   const preview = `document.querySelector('${previewClose}')?.closest('[role=dialog]')`;
@@ -378,7 +393,7 @@ try {
   await go('/gantt?projectId=' + env.PLANS_EMPTY);
   await check(bodyShows('未排期支持项目'));
   await click(button('日'));
-  await check(spansTimeline('未排期支持项目', 35 * 34));
+  await check(`${axisDays}.length === 35 && !${projectBar('未排期支持项目')}`);
   await go('/projects/' + env.PLANS_OPEN_ENDED + '?taskId=' + env.PLANS_OPEN_TASK);
   await check(taskDrawerFits(64));
   const taskEdit = `[...document.querySelectorAll('.MuiDrawer-paper button')].find(el => el.textContent.trim() === '编辑' && !el.disabled)`;
@@ -397,6 +412,67 @@ try {
   await click(button('编辑'));
   const projectFormStatus = named('状态', `document.querySelector('.MuiDialog-paper')`);
   await check(`${bodyShows('状态随任务汇总更新。')} && (${projectFormStatus}?.getAttribute('aria-disabled') === 'true' || ${projectFormStatus}?.disabled)`);
+
+  checkpoint = 'create and edit an open-ended task';
+  const taskForm = 'document.querySelector(".MuiDialog-paper")';
+  const newTaskButton = button('新建任务');
+  await go('/projects/' + env.PLANS_P);
+  await wait(`Boolean(${newTaskButton})`);
+  await evaluate(`${newTaskButton}.click()`);
+  await check(`${taskForm}?.innerText.includes('任务名称') && !${named('任务类型', taskForm)}`);
+  await go('/projects/' + env.PLANS_OPEN_ENDED);
+  await wait(`Boolean(${newTaskButton})`);
+  await evaluate(`${newTaskButton}.click()`);
+  await select('任务类型', '无期限');
+  await check(`!${dateField('结束日期')} && !${named('上级任务')} && !${named('里程碑')}`);
+  await fill(named('任务名称', taskForm), '日常维护事项');
+  await pickDate('开始日期');
+  await click(button('创建'));
+  await check(`${gridShows('日常维护事项')} && ${gridShows('不适用')}`);
+  const maintenanceRow = `${rows}.find(el => el.innerText.includes('日常维护事项'))`;
+  const maintenanceID = await evaluate(`${maintenanceRow}.dataset.id`);
+  await go('/projects/' + env.PLANS_OPEN_ENDED + '?taskId=' + maintenanceID);
+  await click(taskEdit);
+  await check(`Boolean(${named('状态')}) && !${progressInput} && !${dateField('结束日期')}`);
+  await select('状态', '进行中', taskForm);
+  await click(button('保存'));
+  await check(`${fullscreenButton('关闭任务详情')}?.closest('.MuiDrawer-paper')?.innerText.includes('进行中')`);
+  async function changeStartDate(resource, date) {
+    const response = await evaluate(`(async () => {
+      const url = ${q('/api/v1/' + resource)};
+      const current = (await (await fetch(url)).json()).data;
+      return (await fetch(url, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ start_date: ${q(date)}, expected_updated_at: current.updated_at }),
+      })).status;
+    })()`);
+    assert.equal(response, 200);
+  }
+  const maintenanceResource = 'tasks/' + maintenanceID;
+  await changeStartDate(maintenanceResource, '2026-10-13');
+  const maintenanceBar = `document.querySelector('[data-gantt-bar="' + ${q(maintenanceID)} + '"]')`;
+  await go('/gantt?projectId=' + env.PLANS_OPEN_ENDED);
+  await click(button('日'));
+  await check(alignedToStart(maintenanceBar, '2026-10-13'));
+
+  checkpoint = 'open-ended items outside the timeline';
+  await changeStartDate(maintenanceResource, '2001-02-03');
+  await changeStartDate('projects/' + env.PLANS_OPEN_ENDED, '2000-01-01');
+  const clippedOpenBars = `${alignedToStart(supportProjectBar, '2026-10-07')} &&
+    ${alignedToStart(maintenanceBar, '2026-10-07')} && ${axisDays}.length === 12`;
+  await go('/gantt?projectId=' + env.PLANS_OPEN_ENDED);
+  await click(button('日'));
+  await check(clippedOpenBars);
+  for (const [selector, date] of [[supportProjectBar, '2000-01-01'], [maintenanceBar, '2001-02-03']]) {
+    const point = await evaluate(`(() => {
+      const bar = ${selector};
+      bar.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      const bounds = bar.getBoundingClientRect();
+      return {x: bounds.left + 20, y: bounds.top + bounds.height / 2};
+    })()`);
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+    await check(`[...document.querySelectorAll('[role=tooltip]')].some(el => el.textContent.includes(${q(date)}))`);
+  }
 
   checkpoint = 'manual attachment filter drafts';
   await go('/attachments');
@@ -470,10 +546,13 @@ try {
   await screenshot('group-plan-mobile');
   await go('/gantt?projectId=' + env.PLANS_OPEN_ENDED);
   await check(`document.documentElement.scrollWidth <= innerWidth && Boolean(${named('项目名称')})`);
+  await click(button('周'));
+  await check(partialWeekFits);
   await click(button('日'));
-  await check(spansTimeline('持续支持项目', 12 * 34));
+  await check(clippedOpenBars);
   await screenshot('gantt-mobile');
   await evaluate(`document.querySelector('[data-gantt-scroll]').scrollLeft = 80`);
+  await check(clippedOpenBars);
   await click(button('预览视图'));
   await check(`${preview}?.querySelector('[data-gantt-scroll]')?.scrollLeft === 80`);
   await evaluate(`document.documentElement.requestFullscreen = () => Promise.reject(new Error('Fullscreen denied'))`);

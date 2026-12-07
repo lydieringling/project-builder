@@ -1,10 +1,10 @@
 import dayjs from 'dayjs';
-import type { PlanTask } from '@/types/plan';
+import type { PlanTask, ScheduledPlanTask } from '@/types/plan';
 
 export type GanttEditOperation = 'move' | 'resize-start' | 'resize-end' | 'progress';
 export type GanttEditPhase = 'locked' | 'ready' | 'dragging' | 'confirming' | 'saving' | 'refreshing';
 export interface GanttEditDraft {
-  task: PlanTask;
+  task: ScheduledPlanTask;
   rowId: string;
   operation: GanttEditOperation;
   viewKey: string;
@@ -20,10 +20,10 @@ export const PROGRESS_HANDLE_WIDTH = 16;
 export const DRAG_THRESHOLD = 5;
 
 export function canEditProgress(task: PlanTask): boolean {
-  return task.can_edit && !task.has_children && task.status !== 'cancelled';
+  return task.kind === 'scheduled' && task.can_edit && !task.has_children && task.status !== 'cancelled';
 }
 
-export function makeGanttDraft(task: PlanTask, rowId: string, operation: GanttEditOperation, viewKey: string): GanttEditDraft {
+export function makeGanttDraft(task: ScheduledPlanTask, rowId: string, operation: GanttEditOperation, viewKey: string): GanttEditDraft {
   return { task, rowId, operation, viewKey, start: task.start_date, end: task.end_date, progress: task.progress };
 }
 
@@ -48,7 +48,7 @@ export function roundDayDelta(value: number): number {
   return Math.sign(value) * Math.round(Math.abs(value));
 }
 
-export function taskBarWidth(task: PlanTask, dayWidth: number): number {
+export function taskBarWidth(task: ScheduledPlanTask, dayWidth: number): number {
   return Math.max(1, dayjs(task.end_date).diff(dayjs(task.start_date), 'day') + 1) * dayWidth;
 }
 

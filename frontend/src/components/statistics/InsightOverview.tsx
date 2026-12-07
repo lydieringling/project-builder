@@ -39,7 +39,8 @@ export default function InsightOverview({query, compact = false, revision = 0, d
  const [taskId, setTaskId] = React.useState<string | null>(null);
  React.useEffect(() => {setSelected(null); setTaskId(null);}, [JSON.stringify(query), dueFrom, dueTo]);
  const data = result.data;
- const tasks = data?.tasks.filter(task => (!dueFrom || task.end_date >= dueFrom) && (!dueTo || task.end_date <= dueTo)) ?? [];
+ const tasks = data?.tasks.filter(task => (!dueFrom && !dueTo)
+  || (task.end_date !== null && (!dueFrom || task.end_date >= dueFrom) && (!dueTo || task.end_date <= dueTo))) ?? [];
  const taskIds = new Set(tasks.map((task) => task.id));
  const milestones = data?.milestones.filter((task) => taskIds.has(task.id)) ?? [];
  const plan = asPlanTasks(tasks, result.today);
@@ -57,7 +58,8 @@ export default function InsightOverview({query, compact = false, revision = 0, d
  const rows = [...categories.values()].sort((a, b) => (b.value + b.second) - (a.value + a.second) || a.key.localeCompare(b.key));
  const chartRows = topCategories(rows, 8);
  const daily = Array.from({length: 14}, (_, i) => {const date = offsetDate(result.today, i);return {key: date, label: date.slice(5), value: plan.filter(t => isOpen(t) && t.end_date === date).length};});
- const sorted = [...plan].filter(isOpen).sort((a, b) => Number(b.is_overdue) - Number(a.is_overdue) || b.priority - a.priority || a.end_date.localeCompare(b.end_date));
+ const sorted = plan.filter(isOpen).sort((a, b) => Number(b.is_overdue) - Number(a.is_overdue)
+  || b.priority - a.priority || (a.end_date ?? '9999-12-31').localeCompare(b.end_date ?? '9999-12-31'));
  const active = tasks.find(task => task.id === taskId);
  return <Stack spacing={2}>
   <Stack direction="row" sx={{justifyContent: 'space-between', gap: 1, alignItems: 'center'}}>
@@ -87,7 +89,7 @@ export default function InsightOverview({query, compact = false, revision = 0, d
    <Box sx={{display: 'grid', gridTemplateColumns: {xs: 'minmax(0,1fr)', md: 'repeat(2,minmax(0,1fr))'}, gap: 2}}>
     <ChartCard title="需要处理"><TaskList tasks={sorted.slice(0, 5)} onOpen={setTaskId} /><Typography variant="caption">未完成共 {sorted.length} 条，此处仅显示前 5 条。</Typography></ChartCard>
     <ChartCard title="近期动态"><ActivityFeed query={query} revision={Date.parse(data.as_of) + revision} /></ChartCard>
-    <ChartCard title="近期里程碑"><Stack spacing={1}>{milestones.slice(0, 3).map(task => <Button key={task.id} onClick={() => setTaskId(task.id)} sx={{textAlign: 'left', justifyContent: 'flex-start'}}>{task.end_date < result.today ? '已逾期 · ' : ''}{task.name} · {task.end_date}</Button>)}{!milestones.length && <Typography color="text.secondary">当前范围暂无近期未完成里程碑。</Typography>}<Typography variant="caption">显示前 3 / 共 {milestones.length} 项</Typography></Stack></ChartCard>
+    <ChartCard title="近期里程碑"><Stack spacing={1}>{milestones.slice(0, 3).map(task => <Button key={task.id} onClick={() => setTaskId(task.id)} sx={{textAlign: 'left', justifyContent: 'flex-start'}}>{task.end_date && task.end_date < result.today ? '已逾期 · ' : ''}{task.name} · {task.end_date}</Button>)}{!milestones.length && <Typography color="text.secondary">当前范围暂无近期未完成里程碑。</Typography>}<Typography variant="caption">显示前 3 / 共 {milestones.length} 项</Typography></Stack></ChartCard>
     <ChartCard title="关注项目"><Stack spacing={1}>{[...new Set(sorted.map(t => t.project_id))].slice(0, 3).map(id => {
      const task = tasks.find(task => task.project_id === id)!;
      return <Button component={RouterLink} key={id} to={`/projects/${id}`} sx={{justifyContent: 'flex-start'}}>{task.project_name} · 逾期 {plan.filter(t => t.project_id === id && t.is_overdue).length}</Button>;

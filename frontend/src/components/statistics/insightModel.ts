@@ -14,11 +14,17 @@ export function periodRange(preset: PeriodPreset, today: string) {
  return {from: month.toISOString().slice(0, 10), to: offsetDate(next.toISOString().slice(0, 10), -1)};
 }
 export function asPlanTasks(tasks: InsightTask[], today: string): PlanTask[] {
- return tasks.map(task => ({...task, status: task.status as TaskStatus, priority: task.priority as 0 | 1 | 2 | 3,
-  parent_id: null, description: null, owner: null, is_overdue: (task.status === 'in_progress' || task.status === 'not_started') && task.end_date < today,
-  updated_at: '', updated_by: '', updated_by_name: null,
-  members: task.members.map(member => ({...member, role: 'member' as const, avatar_updated_at: null})),
- }));
+ return tasks.map(task => {
+  const fields = {...task, status: task.status as TaskStatus, priority: task.priority as 0 | 1 | 2 | 3,
+   parent_id: null, description: null, owner: null, updated_at: '', updated_by: '', updated_by_name: null,
+   members: task.members.map(member => ({...member, role: 'member' as const, avatar_updated_at: null})),
+  };
+  if (task.end_date === null) {
+   return {...fields, kind: 'open_ended', end_date: null, progress: null, is_overdue: false};
+  }
+  return {...fields, kind: 'scheduled', end_date: task.end_date, progress: task.progress ?? 0,
+   is_overdue: (task.status === 'in_progress' || task.status === 'not_started') && task.end_date < today};
+ });
 }
 export function topCategories<T extends {label: string; value: number; second?: number; key?: string}>(rows: T[], max: number) {
  if (rows.length <= max) return rows;

@@ -235,7 +235,7 @@ RETURNING id, updated_at;
 | `owner` / `can_upload_attachment` | 项目相关投影 / 项目与任务详情 | 当前持有者的可见信息，以及当前目标的只读上传能力 |
 | `membership_role` / `membership_status` | Group / Project / Task | 当前请求者在该对象中的成员角色；非成员时为 `null` |
 
-项目状态在有任务时由完整任务树汇总，无任务时可手工维护和按业务日自动开始。有期限项目及任务的 `progress` 是持久化有效值，无期限项目的 `progress` 和 `end_date` 为 `null`。`has_tasks`（项目）、`has_children`（任务和计划任务）为持久化只读结构标志，未删除但已取消的下级仍计入结构判定。`precise_progress` 为内部字段。详细规则见 S01 §5.4.1。
+项目状态在有任务时由完整任务树汇总，无任务时可手工维护和按业务日自动开始。有期限项目和任务返回有效百分比，无期限项目和任务的 `progress` 与 `end_date` 为 `null`。`has_tasks`（项目）、`has_children`（任务和计划任务）为持久化只读结构标志，未删除但已取消的下级仍计入结构判定。`precise_progress` 为内部字段。详细规则见 S01 §5.4.1。
 
 非叶子任务或有任务项目的普通状态/进度写入返回 `422 validation_error`。无期限项目提交手工状态时用 `fields.status` 报告汇总约束，提交百分比时用 `fields.progress`。有期限项目和非叶子任务继续用 `fields.progress` 报告汇总约束。项目解除归档复用 `PATCH /projects/{id}`，请求仅包含非 `archived` 的 `status` 与 `expected_updated_at`。详见 A04。
 

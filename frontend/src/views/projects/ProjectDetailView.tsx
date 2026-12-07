@@ -318,7 +318,7 @@ function ProjectDetail({ projectId }: { projectId: string }) {
     finally { await reloadProject(); reloadTasks(); }
   }, [project, dialogs, show, handle, reloadProject, reloadTasks]);
 
-  /** 新建任务：POST /projects/{id}/tasks（不接受 status/progress，新任务固定未开始 0%） */
+  /** 新建任务从未开始状态进入项目。 */
   const handleCreateTask = React.useCallback(
     async (values: TaskFormValues) => {
       setCreatingTask(true);
@@ -326,7 +326,8 @@ function ProjectDetail({ projectId }: { projectId: string }) {
       const body: CreateTaskBody = {
         name: values.name,
         start_date: values.start_date,
-        end_date: values.end_date,
+        kind: values.kind,
+        end_date: values.kind === 'open_ended' ? null : values.end_date,
         priority: values.priority as CreateTaskBody['priority'],
         is_milestone: values.is_milestone,
         is_shared: values.is_shared,
@@ -414,9 +415,9 @@ function ProjectDetail({ projectId }: { projectId: string }) {
         headerName: '进度',
         width: 130,
         // 进度条 + 文字是块级容器：必须自己撑满单元格才能垂直居中（F01 §6 第 28 条）
-        renderCell: (params: GridRenderCellParams<Task, number>) => (
-          <ProgressCell value={params.value} />
-        ),
+        valueFormatter: (value: number | null) => value == null ? '不适用' : `${value}%`,
+        renderCell: ({ value }: GridRenderCellParams<Task, number | null>) =>
+          value == null ? <CellText muted>不适用</CellText> : <ProgressCell value={value} />,
       },
       {
         field: 'start_date',
@@ -429,7 +430,7 @@ function ProjectDetail({ projectId }: { projectId: string }) {
         field: 'end_date',
         headerName: '结束日期',
         width: 110,
-        valueFormatter: (value) => formatNaturalDate(value as string | null),
+        valueFormatter: (value) => value == null ? '无期限' : formatNaturalDate(value),
         renderCell: textCell<Task>(),
       },
       {
@@ -814,6 +815,7 @@ function ProjectDetail({ projectId }: { projectId: string }) {
         open={createTaskOpen}
         mode="create"
         projectId={projectId}
+        allowOpenEnded={openEnded}
         submitting={creatingTask}
         serverError={createTaskError}
         onClose={() => setCreateTaskOpen(false)}

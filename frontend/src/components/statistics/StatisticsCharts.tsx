@@ -82,7 +82,7 @@ export function TaskList({ tasks, onOpen }: { tasks: readonly PlanTask[]; onOpen
     {tasks.slice((currentPage - 1) * 10, currentPage * 10).map(task => <Button key={task.id} color="inherit" onClick={() => onOpen(task.id)}
       sx={{ textAlign: 'left', justifyContent: 'space-between', gap: 1, borderBottom: 1, borderColor: 'divider' }}>
       <Box sx={{ minWidth: 0, overflowWrap: 'anywhere' }}><Typography variant="body2">{task.name}</Typography>
-        <Typography variant="caption" color="text.secondary">{task.end_date} 截止 · {taskStatusMeta(task.status).label}{task.is_overdue ? ' · 逾期' : ''}</Typography></Box>
+        <Typography variant="caption" color="text.secondary">{task.end_date ? `${task.end_date} 截止` : '无期限'} · {taskStatusMeta(task.status).label}{task.is_overdue ? ' · 逾期' : ''}</Typography></Box>
       <Typography component="span" variant="caption" sx={{ flexShrink: 0 }}>查看</Typography>
     </Button>)}
     {tasks.length > 10 && <Pagination className="statistics-no-print" count={Math.ceil(tasks.length / 10)} page={currentPage} onChange={(_, value) => setPage(value)} size="small" />}

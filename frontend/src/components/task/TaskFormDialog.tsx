@@ -38,7 +38,7 @@ import { toApiError, type ApiError } from '@/api/client';
 import DateLocalizationProvider from '@/components/common/DateLocalizationProvider';
 import { TASK_PRIORITY_OPTIONS, TASK_STATUS_OPTIONS } from '@/components/task/taskMeta';
 import { applyApiFieldErrors, describeApiError } from '@/hooks/useApiError';
-import type { Task, TaskPriority, TaskStatus, UpdateTaskBody } from '@/types/task';
+import type { Task, TaskKind, TaskPriority, TaskStatus, UpdateTaskBody } from '@/types/task';
 import { dayjsToNaturalDate, naturalDateToDayjs } from '@/utils/datetime';
 
 /** 顶层任务的哨兵值：`''` 表示"没有父任务"（提交时翻译成 `null`） */
@@ -46,6 +46,7 @@ export const NO_PARENT = '';
 
 export interface TaskFormValues {
   name: string;
+  kind: TaskKind;
   description: string;
   status: TaskStatus;
   progress: number;
@@ -60,6 +61,7 @@ export interface TaskFormValues {
 
 const taskSchema = z.object({
   name: z.string().min(1, '请输入任务名称'),
+  kind: z.enum(['scheduled', 'open_ended']),
   description: z.string(),
   status: z.enum(['not_started', 'in_progress', 'completed', 'cancelled']),
   progress: z.number().min(0, '进度不能小于 0').max(100, '进度不能大于 100'),
@@ -67,16 +69,19 @@ const taskSchema = z.object({
   // 与表单类型在 `priority` 上打架；收窄发生在 buildTaskPatch 里（下拉框只给 0–3）
   priority: z.number().int().min(0).max(3),
   start_date: z.string().min(1, '请选择开始日期'),
-  end_date: z.string().min(1, '请选择结束日期'),
+  end_date: z.string(),
   is_milestone: z.boolean(),
   is_shared: z.boolean(),
   parent_id: z.string(),
+}).refine((values) => values.kind === 'open_ended' || values.end_date !== '', {
+  path: ['end_date'], message: '请选择结束日期',
 });
 
 /** 把任务对象翻成表单初值（空值统一成空串，便于"空串=顶层/清空"的语义） */
 export function taskToFormValues(task: Task | null | undefined): TaskFormValues {
   return {
     name: task?.name ?? '',
+    kind: task?.kind ?? 'scheduled',
     description: task?.description ?? '',
     status: task?.status ?? 'not_started',
     progress: task?.progress ?? 0,
@@ -94,6 +99,7 @@ export interface TaskFormDialogProps {
   mode: 'create' | 'edit';
   /** 任务所属项目（用于加载父任务候选） */
   projectId: string;
+  allowOpenEnded?: boolean;
   /** 编辑模式的初始值 */
   task?: Task | null;
   submitting?: boolean;
@@ -106,6 +112,7 @@ export default function TaskFormDialog({
   open,
   mode,
   projectId,
+  allowOpenEnded = false,
   task,
   submitting = false,
   serverError = null,
@@ -118,6 +125,7 @@ export default function TaskFormDialog({
     handleSubmit,
     reset,
     setError,
+    setValue,
     watch,
     formState: { errors },
   } = useForm<TaskFormValues>({
@@ -150,7 +158,7 @@ export default function TaskFormDialog({
           controller.signal,
         );
         if (!cancelled) {
-          setParentCandidates((page.data ?? []).filter((item) => item.id !== task?.id));
+          setParentCandidates((page.data ?? []).filter((item) => item.id !== task?.id && item.kind !== 'open_ended'));
         }
       } catch {
         // 候选加载失败不阻塞表单：父任务留空即可（后端仍会校验）
@@ -176,6 +184,7 @@ export default function TaskFormDialog({
   }, [serverError, setError]);
 
   const progressValue = watch('progress');
+  const openEnded = watch('kind') === 'open_ended';
   const resolvedError = serverError ? toApiError(serverError) : null;
   const showGeneralError = resolvedError !== null && Object.keys(resolvedError.fields).length === 0;
 
@@ -206,6 +215,29 @@ export default function TaskFormDialog({
                 helperText={errors.name?.message}
               />
 
+              {mode === 'create' && allowOpenEnded && (
+                <Controller
+                  control={control}
+                  name="kind"
+                  render={({ field }) => (
+                    <TextField {...field} select label="任务类型" fullWidth
+                      error={Boolean(errors.kind)}
+                      helperText={errors.kind?.message ?? (openEnded ? '独立顶层任务，通过状态记录进展。' : undefined)}
+                      onChange={(event) => {
+                        field.onChange(event.target.value);
+                        if (event.target.value === 'open_ended') {
+                          setValue('parent_id', NO_PARENT);
+                          setValue('is_milestone', false);
+                        }
+                      }}
+                    >
+                      <MenuItem value="scheduled">有期限</MenuItem>
+                      <MenuItem value="open_ended">无期限</MenuItem>
+                    </TextField>
+                  )}
+                />
+              )}
+
               <Stack direction="row" spacing={2}>
                 <Controller
                   control={control}
@@ -226,7 +258,7 @@ export default function TaskFormDialog({
                     />
                   )}
                 />
-                <Controller
+                {!openEnded && <Controller
                   control={control}
                   name="end_date"
                   render={({ field }) => (
@@ -244,7 +276,7 @@ export default function TaskFormDialog({
                       }}
                     />
                   )}
-                />
+                />}
               </Stack>
 
               {mode === 'edit' ? (
@@ -262,7 +294,7 @@ export default function TaskFormDialog({
                         // 面向用户的短说明：不改技术细节，尽量保持一行
                         disabled={task?.has_children}
                         error={Boolean(errors.status || errors.progress)}
-                        helperText={errors.status?.message ?? errors.progress?.message ?? (task?.has_children ? "由直接下级任务汇总" : "仅改进度时自动推导状态；显式选择状态优先")}
+                        helperText={errors.status?.message ?? errors.progress?.message ?? (openEnded ? undefined : task?.has_children ? '由直接下级任务汇总' : '仅改进度时自动推导状态；显式选择状态优先')}
                       >
                         {TASK_STATUS_OPTIONS.map((option) => (
                           <MenuItem key={option.value} value={option.value}>
@@ -316,12 +348,12 @@ export default function TaskFormDialog({
                     )}
                   />
                   <Alert severity="info" variant="outlined">
-                    新任务从“未开始、0%”开始，可在创建后调整。
+                    {openEnded ? '新任务状态为“未开始”。' : '新任务从“未开始、0%”开始，可在创建后调整。'}
                   </Alert>
                 </>
               )}
 
-              {mode === 'edit' ? (
+              {mode === 'edit' && !openEnded ? (
                 <Stack spacing={0.5} sx ={{ pt: 1, pb: 3, paddingLeft: 1, paddingRight: 1 }}>
                   <Stack direction="row" sx={{ justifyContent: 'space-between' }}>
                     <Typography variant="body2" color="text.secondary">
@@ -350,7 +382,7 @@ export default function TaskFormDialog({
                 </Stack>
               ) : null}
 
-              <Controller
+              {!openEnded && <Controller
                 control={control}
                 name="parent_id"
                 render={({ field }) => (
@@ -373,10 +405,10 @@ export default function TaskFormDialog({
                     ))}
                   </TextField>
                 )}
-              />
+              />}
 
               <Stack direction="row" spacing={3}>
-                <FormControlLabel
+                {!openEnded && <FormControlLabel
                   control={
                     <Controller
                       control={control}
@@ -390,7 +422,7 @@ export default function TaskFormDialog({
                     />
                   }
                   label="里程碑"
-                />
+                />}
                 <FormControlLabel
                   control={
                     <Controller
@@ -447,7 +479,7 @@ export function buildTaskPatch(
   if (!task.has_children && values.status !== task.status) {
     patch.status = values.status;
   }
-  if (!task.has_children && values.progress !== task.progress) {
+  if (task.kind !== 'open_ended' && !task.has_children && values.progress !== task.progress) {
     patch.progress = values.progress;
   }
   if (values.priority !== task.priority) {
@@ -457,7 +489,7 @@ export function buildTaskPatch(
   if (values.start_date !== task.start_date) {
     patch.start_date = values.start_date;
   }
-  if (values.end_date !== task.end_date) {
+  if (task.kind !== 'open_ended' && values.end_date !== task.end_date) {
     patch.end_date = values.end_date;
   }
   if (values.is_milestone !== task.is_milestone) {

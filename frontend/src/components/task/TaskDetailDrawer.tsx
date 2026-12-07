@@ -307,14 +307,14 @@ export default function TaskDetailDrawer({
 
               <Divider />
               <Field label="进度">
-                <Typography variant="body2">{task.progress}%</Typography>
+                <Typography variant="body2">{task.progress == null ? '不适用' : `${task.progress}%`}</Typography>
                 {task.has_children ? <Typography variant="caption" color="text.secondary">由直接下级任务等权汇总</Typography> : null}
               </Field>
               <Field label="开始日期">
                 <Typography variant="body2">{formatNaturalDate(task.start_date)}</Typography>
               </Field>
               <Field label="结束日期">
-                <Typography variant="body2">{formatNaturalDate(task.end_date)}</Typography>
+                <Typography variant="body2">{task.end_date == null ? '无期限' : formatNaturalDate(task.end_date)}</Typography>
               </Field>
               <Field label="我的角色">
                 {task.membership_role ? (

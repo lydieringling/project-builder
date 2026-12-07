@@ -9,7 +9,7 @@ import (
 func TestReplayCompletionReopenMembershipAndCoverage(t *testing.T) {
 	at := func(v string) time.Time { x, _ := time.Parse(time.RFC3339, v); return x }
 	f := Filter{Scope: "group", GroupID: "g", From: "2026-11-02", To: "2026-11-08", Timezone: "Asia/Shanghai", Bucket: "day"}
-	s := State{ID: "task", ProjectID: "p", GroupID: "g", Status: "not_started", EndDate: "2026-11-07", Visibility: "group_editable", Shared: true, Members: []Member{{ID: "a"}, {ID: "b"}}}
+	s := State{ID: "task", ProjectID: "p", GroupID: "g", Status: "not_started", EndDate: new("2026-11-07"), Visibility: "group_editable", Shared: true, Members: []Member{{ID: "a"}, {ID: "b"}}}
 	clone := func(status string) State { x := s; x.Status = status; return x }
 	active, done := clone("in_progress"), clone("completed")
 	events := []Event{{ID: 1, At: at("2026-11-01T01:00:00Z"), After: s, Baseline: true}, {ID: 2, At: at("2026-11-03T01:00:00Z"), Before: &s, After: done}, {ID: 3, At: at("2026-11-04T01:00:00Z"), Before: &done, After: active}, {ID: 4, At: at("2026-11-05T01:00:00Z"), Before: &active, After: done}}
@@ -48,7 +48,7 @@ func TestRepresentativeReplayScale(t *testing.T) {
 	start := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
 	events := make([]Event, 100000)
 	for i := range events {
-		s := State{ID: fmt.Sprint(i % 1000), ProjectID: "p", GroupID: "g", Status: "in_progress", EndDate: "2026-12-01", Shared: true, Visibility: "group_editable", Members: []Member{{ID: fmt.Sprint(i % 100)}}}
+		s := State{ID: fmt.Sprint(i % 1000), ProjectID: "p", GroupID: "g", Status: "in_progress", EndDate: new("2026-12-01"), Shared: true, Visibility: "group_editable", Members: []Member{{ID: fmt.Sprint(i % 100)}}}
 		b := s
 		events[i] = Event{ID: int64(i + 1), At: start.Add(time.Duration(i) * (90 * 24 * time.Hour / 100000)), Before: &b, After: s}
 	}

@@ -49,7 +49,7 @@ export interface GanttMemberRow {
   readonly username: string;
   readonly avatarUpdatedAt: string | null;
   readonly taskCount: number;
-  readonly progress: number;
+  readonly progress: number | null;
   readonly startDate: string;
   readonly endDate: string;
   /** 该泳道里的任务（同一任务多成员时各泳道各一份引用） */
@@ -268,20 +268,18 @@ export function buildMemberGanttRows(
   const rows: GanttRow[] = [];
   for (const bucket of selected) {
     const sortedTasks = [...bucket.tasks].sort(compareTasks);
+    const scheduledTasks = sortedTasks.filter((task) => task.kind === 'scheduled');
     const memberRowId = `member:${bucket.key}`;
-    const startDate = sortedTasks.reduce(
-      (earliest, task) => (task.start_date < earliest ? task.start_date : earliest),
-      sortedTasks[0]?.start_date ?? '',
-    );
-    const endDate = sortedTasks.reduce(
+    const startDate = scheduledTasks[0]?.start_date ?? '';
+    const endDate = scheduledTasks.reduce(
       (latest, task) => (task.end_date > latest ? task.end_date : latest),
-      sortedTasks[0]?.end_date ?? '',
+      '',
     );
     const progress =
-      sortedTasks.length === 0
-        ? 0
+      scheduledTasks.length === 0
+        ? null
         : Math.round(
-            sortedTasks.reduce((sum, task) => sum + task.progress, 0) / sortedTasks.length,
+            scheduledTasks.reduce((sum, task) => sum + task.progress, 0) / scheduledTasks.length,
           );
     rows.push({
       kind: 'member',
@@ -317,7 +315,7 @@ export function buildMemberGanttRows(
 function compareTasks(left: PlanTask, right: PlanTask): number {
   return (
     left.start_date.localeCompare(right.start_date) ||
-    left.end_date.localeCompare(right.end_date) ||
+    (left.end_date ?? '9999-12-31').localeCompare(right.end_date ?? '9999-12-31') ||
     left.name.localeCompare(right.name, 'zh-CN')
   );
 }
@@ -351,6 +349,7 @@ export interface GanttMonthSegment {
 
 export interface GanttTick {
   readonly index: number;
+  readonly date: string;
   readonly label: string;
   readonly sublabel: string;
 }
@@ -423,6 +422,7 @@ export function buildGanttWindow(
       const date = start.add(index, 'day');
       ticks.push({
         index,
+        date: date.format('YYYY-MM-DD'),
         label: date.format('D'),
         sublabel: WEEKDAYS[date.day()],
       });
@@ -433,6 +433,7 @@ export function buildGanttWindow(
       if (index === 0 || date.day() === 1) {
         ticks.push({
           index,
+          date: date.format('YYYY-MM-DD'),
           label: date.format('M/D'),
           sublabel: '',
         });
@@ -458,7 +459,7 @@ export function buildGanttWindow(
   };
 }
 
-/** 取出参与时间轴范围计算的日期。无期限项目使用已有窗口。 */
+/** 时间窗口只取有期限项的日期。 */
 export function rowDates(row: GanttRow): string[] {
   if (row.kind === 'project') {
     return row.project.end_date ? [row.project.start_date, row.project.end_date] : [];
@@ -466,7 +467,7 @@ export function rowDates(row: GanttRow): string[] {
   if (row.kind === 'member') {
     return row.startDate && row.endDate ? [row.startDate, row.endDate] : [];
   }
-  return [row.task.start_date, row.task.end_date];
+  return row.task.end_date ? [row.task.start_date, row.task.end_date] : [];
 }
 
 export interface GanttBarGeometry {
@@ -477,16 +478,16 @@ export interface GanttBarGeometry {
 }
 
 /**
- * 任务条的像素几何：按自然日包含端点，超出窗口的部分裁掉。
+ * 按自然日计算条的位置，超出窗口的部分裁掉。无期限项在窗口内持续。
  * 最小宽度 4px，避免"同一天开始/结束"的任务细成一条线。
  */
 export function barGeometry(
   startDate: string,
-  endDate: string,
+  endDate: string | null,
   window: GanttTimeWindow,
 ): GanttBarGeometry {
   const rawStart = dayjs(startDate);
-  const rawEnd = dayjs(endDate);
+  const rawEnd = endDate === null ? window.end : dayjs(endDate);
   if (!rawStart.isValid() || !rawEnd.isValid()) {
     return { left: 0, width: 0, visible: false };
   }

@@ -34,8 +34,8 @@ func TestMigrationsApplyFromEmptyDatabase(t *testing.T) {
 	if dirty {
 		t.Fatal("schema 处于脏状态")
 	}
-	if version != 15 {
-		t.Fatalf("迁移版本 = %d，期望 15（open_ended_project_rollup）", version)
+	if version != 16 {
+		t.Fatalf("迁移版本 = %d，期望 16（open_ended_tasks）", version)
 	}
 
 	// 全部业务表必须存在（包括后续增量迁移）。
@@ -150,7 +150,7 @@ func TestSchemaMatchesDocumentedShape(t *testing.T) {
 		{table: "projects", column: "end_date", wantType: "date", nullable: "YES"},
 		{table: "projects", column: "kind", wantType: "text", nullable: "NO"},
 		{table: "tasks", column: "start_date", wantType: "date", nullable: "NO"},
-		{table: "tasks", column: "end_date", wantType: "date", nullable: "NO"},
+		{table: "tasks", column: "end_date", wantType: "date", nullable: "YES"},
 		// 000007：附件字节所在后端的迁移账本。
 		{table: "attachments", column: "storage_backend", wantType: "character varying", nullable: "NO"},
 		// 000008：用户头像元数据；key/mime/size 永不返回客户端，只有 updated_at 对外。

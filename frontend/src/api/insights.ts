@@ -2,7 +2,7 @@ import { apiGet } from './client';
 export interface InsightMember { user_id: string; display_name: string; username: string }
 export interface InsightTask {
  id: string; project_id: string; group_id: string; name: string; project_name: string; status: string;
- progress: number; start_date: string; end_date: string; has_children: boolean; deleted: boolean;
+ progress: number | null; start_date: string; end_date: string | null; has_children: boolean; deleted: boolean;
  is_shared: boolean; visibility: string; archived: boolean; is_milestone: boolean; priority: number;
  members: InsightMember[]; can_edit: boolean;
 }

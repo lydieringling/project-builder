@@ -40,6 +40,7 @@ import type { GanttEditController } from '@/hooks/useGanttEdit';
 import GanttTaskBar from './GanttTaskBar';
 import { canEditProgress } from './ganttEditModel';
 import { projectStatusMeta } from '@/components/project/projectMeta';
+import { taskStatusMeta } from '@/components/task/taskMeta';
 
 export interface GanttChartProps {
   rows: GanttRow[];
@@ -132,13 +133,15 @@ function TaskRowLabel({ row, collapsed, onToggle, onOpenTask, edit }: TaskRowLab
           </Typography>
         </Box>
       </Tooltip>
-      {edit.enabled && row.task.can_edit ? <Tooltip title="编辑日期">
+      {edit.enabled && row.task.kind === 'scheduled' && row.task.can_edit ? <Tooltip title="编辑日期">
         <IconButton size="small" aria-label={`编辑日期 ${row.task.name}`} disabled={edit.busy}
           onClick={(event) => edit.begin(row.task, row.id, 'move', event.currentTarget, true)} sx={{ p: 0.25 }}>
           <EditCalendarOutlinedIcon sx={{ fontSize: 16 }} />
         </IconButton>
       </Tooltip> : null}
-      {edit.enabled ? <Tooltip title={row.task.has_children ? '进度由下级汇总' : row.task.status === 'cancelled' ? '已取消任务请在详情中恢复' : !row.task.can_edit ? '任务只读' : '编辑进度'}>
+      {row.task.kind === 'open_ended' ? (
+        <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0, ml: 0.5 }}>无期限</Typography>
+      ) : edit.enabled ? <Tooltip title={row.task.has_children ? '进度由下级汇总' : row.task.status === 'cancelled' ? '已取消任务请在详情中恢复' : !row.task.can_edit ? '任务只读' : '编辑进度'}>
         <Box component="span"><Box component="button" type="button" aria-label={`编辑进度 ${row.task.name}`}
           disabled={edit.busy || !canEditProgress(row.task)}
           onClick={(event) => edit.begin(row.task, row.id, 'progress', event.currentTarget, true)}
@@ -338,14 +341,15 @@ export default function GanttChart({
               </Box>
             ))}
 
-            {window.ticks.map((tick) => {
-              const tickWidth =
-                scale === 'week'
-                  ? Math.min(7, window.days - tick.index) * window.dayWidth
-                  : window.dayWidth;
+            {window.ticks.map((tick, index) => {
+              const nextIndex = window.ticks[index + 1]?.index ?? window.days;
+              const tickWidth = (nextIndex - tick.index) * window.dayWidth;
+              const showLabel = scale !== 'week' || tickWidth >= 40;
               return (
                 <Box
                   key={tick.index}
+                  data-gantt-date={tick.date}
+                  title={showLabel ? undefined : tick.date}
                   sx={{
                     position: 'absolute',
                     top: monthBandHeight,
@@ -362,13 +366,13 @@ export default function GanttChart({
                     overflow: 'hidden',
                   }}
                 >
-                  <Typography
+                  {showLabel && <Typography
                     variant="caption"
                     noWrap
-                    sx={{ fontSize: '0.7rem', lineHeight: 1.2, fontVariantNumeric: 'tabular-nums' }}
+                    sx={{ maxWidth: '100%', fontSize: '0.7rem', lineHeight: 1.2, fontVariantNumeric: 'tabular-nums' }}
                   >
                     {tick.label}
-                  </Typography>
+                  </Typography>}
                   {tick.sublabel ? (
                     <Typography
                       variant="caption"
@@ -402,7 +406,10 @@ export default function GanttChart({
 
         {rows.map((row) => {
           const isGroup = isProjectGanttRow(row) || isMemberGanttRow(row);
-          const spansPlot = isProjectGanttRow(row) && row.project.end_date === null;
+          const openEndedStart = isProjectGanttRow(row) && row.project.end_date === null
+            ? row.project.start_date
+            : isTaskGanttRow(row) && row.task.kind === 'open_ended' ? row.task.start_date : null;
+          const openEndedBar = openEndedStart === null ? null : barGeometry(openEndedStart, null, window);
           const collapsed = collapsedIds.has(row.id);
           return (
             <Box
@@ -544,7 +551,7 @@ export default function GanttChart({
                       </Typography>
                     </Box>
                     <Typography variant="caption" color="text.secondary" sx={{ ml: 0.5 }}>
-                      {row.taskCount} 项 · {row.progress}%
+                      {row.taskCount} 项{row.progress == null ? '' : ` · ${row.progress}%`}
                     </Typography>
                   </Box>
                 ) : isTaskGanttRow(row) ? (
@@ -569,7 +576,7 @@ export default function GanttChart({
                 sx={{
                   width: window.width,
                   flexShrink: 0,
-                  flexGrow: spansPlot ? 1 : 0,
+                  flexGrow: openEndedBar ? 1 : 0,
                   position: 'relative',
                   backgroundImage: `repeating-linear-gradient(to right, ${theme.palette.divider} 0 1px, transparent 1px ${gridSize}px)`,
                   backgroundSize: `${window.width}px 100%`,
@@ -596,10 +603,8 @@ export default function GanttChart({
                       const project = row.project;
                       const color = project.color ?? theme.palette.primary.main;
                       const start = formatNaturalDate(project.start_date);
-                      const geometry = project.end_date
-                        ? barGeometry(project.start_date, project.end_date, window)
-                        : null;
-                      if (geometry && !geometry.visible) {
+                      const geometry = openEndedBar ?? barGeometry(project.start_date, project.end_date, window);
+                      if (!geometry.visible) {
                         return null;
                       }
                       const label = project.end_date ? project.name : `${project.name} · 无期限`;
@@ -615,9 +620,10 @@ export default function GanttChart({
                             onClick={() => onOpenProject?.(project.id)}
                             sx={{
                               position: 'absolute',
-                              left: geometry?.left ?? 0,
+                              left: geometry.left,
                               top: 14,
-                              width: geometry?.width ?? '100%',
+                              right: openEndedBar ? 0 : undefined,
+                              width: openEndedBar ? 'auto' : geometry.width,
                               height: 14,
                               borderRadius: 7,
                               border: 0,
@@ -629,7 +635,7 @@ export default function GanttChart({
                               alignItems: 'center',
                             }}
                           >
-                            {!geometry || geometry.width >= 120 ? (
+                            {openEndedBar || geometry.width >= 120 ? (
                               <Typography
                                 variant="caption"
                                 noWrap
@@ -675,7 +681,20 @@ export default function GanttChart({
                     })()
                   : null}
 
-                {isTaskGanttRow(row) ? (
+                {isTaskGanttRow(row) && (row.task.kind === 'open_ended' ? (
+                  openEndedBar?.visible && <Tooltip title={`开始 ${formatNaturalDate(row.task.start_date)} · ${taskStatusMeta(row.task.status).label}`} describeChild>
+                    <Box component="button" type="button" aria-label={`打开任务 ${row.task.name}`}
+                      data-gantt-bar={row.task.id} onClick={() => onOpenTask(row.task.id)}
+                      sx={{
+                        position: 'absolute', top: 11, left: openEndedBar.left, right: 0, height: 22, borderRadius: 1,
+                        border: '1px dashed', borderColor: 'primary.main', bgcolor: 'action.hover',
+                        color: 'text.primary', textAlign: 'left', px: 1, cursor: 'pointer',
+                        outline: row.task.id === activeTaskId ? `2px solid ${theme.palette.warning.main}` : undefined,
+                      }}>
+                      <Typography variant="caption">{taskStatusMeta(row.task.status).label}</Typography>
+                    </Box>
+                  </Tooltip>
+                ) : (
                   <GanttTaskBar
                     task={row.task}
                     rowId={row.id}
@@ -687,7 +706,7 @@ export default function GanttChart({
                     active={row.task.id === activeTaskId}
                     onOpenTask={onOpenTask}
                   />
-                ) : null}
+                ))}
               </Box>
             </Box>
           );

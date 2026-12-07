@@ -39,7 +39,7 @@ type TaskRecord struct {
 	Progress            int
 	Priority            int
 	StartDate           time.Time
-	EndDate             time.Time
+	EndDate             *time.Time
 	IsMilestone         bool
 	IsShared            bool
 	DeletedAt           *time.Time
@@ -58,7 +58,7 @@ type TaskRecord struct {
 
 // ToDomain 转换为领域实体。
 func (r TaskRecord) ToDomain() domain.Task {
-	return domain.Task{
+	task := domain.Task{
 		ID:          r.ID,
 		ProjectID:   r.ProjectID,
 		ParentID:    r.ParentID,
@@ -69,11 +69,14 @@ func (r TaskRecord) ToDomain() domain.Task {
 		Progress:    r.Progress,
 		Priority:    r.Priority,
 		StartDate:   r.StartDate,
-		EndDate:     r.EndDate,
 		IsMilestone: r.IsMilestone,
 		IsShared:    r.IsShared,
 		DeletedAt:   r.DeletedAt,
 	}
+	if r.EndDate != nil {
+		task.EndDate = *r.EndDate
+	}
+	return task
 }
 
 // MemberRecord 是 task_members 的一行，并带上用户展示字段。
@@ -106,7 +109,7 @@ type CreateTaskParams struct {
 	Progress    int
 	Priority    int
 	StartDate   time.Time
-	EndDate     time.Time
+	EndDate     *time.Time
 	IsMilestone bool
 	IsShared    bool
 	MemberID    string
@@ -382,22 +385,11 @@ func appendMemberFilters(query string, args []any, filter ListFilter) (string, [
 	return query, args
 }
 
-// ListTasks 分页查询可见任务。
-//
-// 组合筛选的正确做法（backend/docs/B01 5.3）：每位成员条件各用一个**别名 JOIN**。
-//
-// 反例（早期实现实测缺陷）：
-//
-//	JOIN task_members tm ON tm.task_id = t.id
-//	WHERE tm.role = 'owner' AND tm.user_id = $owner AND tm.user_id = $assignee
-//
-// 两个谓词落在同一行上，要求同一个人既是 owner 又是 assignee，结果恒为空
-// （实测：单条件各返回 1 条，组合返回 0 条）。
-//
-// 正解：owner 与 assignee 各用独立 JOIN，再叠加 DISTINCT 防止 JOIN 行膨胀。
+// ListTasks 分页查询可见任务。成员筛选用独立的 EXISTS，当前用户的
+// 成员投影受 (task_id, user_id) 唯一约束保护，连接后每个任务只有一行。
 func (r *Repository) ListTasks(ctx context.Context, filter ListFilter, orderBy string, limit, offset int) ([]TaskRecord, error) {
 	query := `
-		SELECT DISTINCT ` + taskColumns + `,
+		SELECT ` + taskColumns + `,
 		       tm.id, tm.task_id, tm.user_id, tm.role
 		  FROM tasks t
 		  LEFT JOIN task_members tm ON tm.task_id = t.id AND tm.user_id = $2
@@ -955,6 +947,10 @@ func appendTaskFilters(query string, args []any, filter ListFilter) (string, []a
 // constraintMap 把本模块涉及的数据库约束名映射为领域错误。
 var constraintMap = map[string]apperr.ConstraintError{
 	"ck_rollup_parent": {Code: domain.CodeValidationError, Message: "任务层级或日期约束不满足", Field: "parent_id", Detail: "父任务须同项目且未删除，不能循环或超过三层，父日期须覆盖子任务"},
+	"ck_tasks_open_ended_project": {
+		Code: domain.CodeValidationError, Message: "任务类型与项目不匹配",
+		Field: "kind", Detail: "只有无期限项目可以创建无期限任务",
+	},
 	"task_member_identity": {
 		Code: domain.CodeDuplicateMember, Message: "该成员已存在",
 		Field: "user_id", Detail: "该用户已是任务成员",

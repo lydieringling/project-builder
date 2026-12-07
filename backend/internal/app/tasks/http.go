@@ -63,14 +63,15 @@ func (h *Handler) Register(api *gin.RouterGroup) {
 
 // createRequest 对应接口契约 4.6 POST /projects/{project_id}/tasks。
 type createRequest struct {
-	Name        string       `json:"name" validate:"required"`
-	StartDate   httpapi.Date `json:"start_date"`
-	EndDate     httpapi.Date `json:"end_date"`
-	Description *string      `json:"description"`
-	ParentID    *string      `json:"parent_id"`
-	Priority    *int         `json:"priority"`
-	IsMilestone *bool        `json:"is_milestone"`
-	IsShared    *bool        `json:"is_shared"`
+	Name        string        `json:"name" validate:"required"`
+	Kind        string        `json:"kind"`
+	StartDate   httpapi.Date  `json:"start_date"`
+	EndDate     *httpapi.Date `json:"end_date"`
+	Description *string       `json:"description"`
+	ParentID    *string       `json:"parent_id"`
+	Priority    *int          `json:"priority"`
+	IsMilestone *bool         `json:"is_milestone"`
+	IsShared    *bool         `json:"is_shared"`
 }
 
 // updateRequest 对应 PATCH /tasks/{task_id}。
@@ -157,10 +158,11 @@ type taskResponse struct {
 	Name                string  `json:"name"`
 	Description         *string `json:"description"`
 	Status              string  `json:"status"`
-	Progress            int     `json:"progress"`
+	Kind                string  `json:"kind"`
+	Progress            *int    `json:"progress"`
 	Priority            int     `json:"priority"`
 	StartDate           string  `json:"start_date"`
-	EndDate             string  `json:"end_date"`
+	EndDate             *string `json:"end_date"`
 	IsMilestone         bool    `json:"is_milestone"`
 	IsShared            bool    `json:"is_shared"`
 
@@ -215,16 +217,19 @@ func newTaskResponse(record TaskRecord, today time.Time) taskResponse {
 		Name:                record.Name,
 		Description:         record.Description,
 		Status:              record.Status,
-		Progress:            record.Progress,
+		Kind:                domain.TaskKindForEndDate(record.EndDate),
 		Priority:            record.Priority,
 		StartDate:           domain.FormatDate(record.StartDate),
-		EndDate:             domain.FormatDate(record.EndDate),
+		EndDate:             domain.FormatOptionalDate(record.EndDate),
 		IsMilestone:         record.IsMilestone,
 		IsShared:            record.IsShared,
-		IsOverdue:           domain.IsOverdue(record.EndDate, record.Status, today),
 		DeletedAt:           deletedAt,
 		UpdatedBy:           record.UpdatedBy,
 		UpdatedAt:           domain.FormatTimestamp(record.UpdatedAt),
+	}
+	if record.EndDate != nil {
+		response.Progress = &record.Progress
+		response.IsOverdue = domain.IsOverdue(*record.EndDate, record.Status, today)
 	}
 	if record.Membership != nil {
 		role := record.Membership.Role
@@ -270,18 +275,22 @@ func (h *Handler) create(c *gin.Context) {
 		return
 	}
 
-	created, err := h.service.Create(c.Request.Context(), CreateInput{
+	input := CreateInput{
 		ProjectID:   projectID,
 		CreatorID:   actor.ID,
 		Name:        request.Name,
+		Kind:        request.Kind,
 		Description: request.Description,
 		ParentID:    request.ParentID,
 		StartDate:   request.StartDate.Time,
-		EndDate:     request.EndDate.Time,
 		Priority:    request.Priority,
 		IsMilestone: request.IsMilestone,
 		IsShared:    request.IsShared,
-	})
+	}
+	if request.EndDate != nil {
+		input.EndDate = &request.EndDate.Time
+	}
+	created, err := h.service.Create(c.Request.Context(), input)
 	if err != nil {
 		httpapi.Abort(c, err)
 		return
