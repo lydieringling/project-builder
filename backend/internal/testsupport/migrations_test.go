@@ -34,8 +34,8 @@ func TestMigrationsApplyFromEmptyDatabase(t *testing.T) {
 	if dirty {
 		t.Fatal("schema 处于脏状态")
 	}
-	if version != 16 {
-		t.Fatalf("迁移版本 = %d，期望 16（open_ended_tasks）", version)
+	if version != 18 {
+		t.Fatalf("迁移版本 = %d，期望 18（open_auth_member_feed）", version)
 	}
 
 	// 全部业务表必须存在（包括后续增量迁移）。
@@ -44,7 +44,7 @@ func TestMigrationsApplyFromEmptyDatabase(t *testing.T) {
 		"projects", "project_members", "project_system_operations", "tasks", "task_members",
 		"attachments", "reminders", "idempotency_keys", "activity_logs",
 		"group_creation_requests", "registration_requests", "password_reset_states", "password_reset_tokens",
-		"reminder_delivery_guards", "reminder_delivery_attempts", "insight_states", "insight_events", "insights_coverage",
+		"reminder_delivery_guards", "reminder_delivery_attempts", "insight_states", "insight_events", "insights_coverage", "open_auth_bindings", "open_auth_member_progress", "open_auth_member_replica",
 	}
 	for _, table := range expected {
 		var exists bool

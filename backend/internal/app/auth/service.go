@@ -33,6 +33,7 @@ type UserRepository interface {
 
 // Service 承载认证用例。
 type Service struct {
+	openAuth      *openAuthService
 	resets        PasswordResetStore
 	sender        mail.Sender
 	mailConfig    config.MailConfig
@@ -319,6 +320,7 @@ func (s *Service) Login(ctx context.Context, in domain.LoginInput) (LoginResult,
 		SessionVersion: record.SessionVersion,
 		Token:          token,
 		UserID:         record.ID,
+		LoginMethod:    "password",
 		CreatedAt:      now,
 		ExpiresAt:      expiresAt,
 	}
@@ -385,6 +387,19 @@ func (s *Service) CurrentUser(ctx context.Context, token string) (UserRecord, er
 			s.logger.Warn("撤销停用用户会话失败", slog.Any("cause", delErr))
 		}
 		return UserRecord{}, domain.ErrAuthenticationRequired
+	}
+	if session.BindingID != "" || session.LoginMethod == "open_auth" {
+		if s.openAuth == nil || session.BindingID == "" {
+			return UserRecord{}, domain.ErrAuthenticationRequired
+		}
+		active, err := s.openAuth.repo.openAuthBindingActive(ctx, s.openAuth.repo.pool, record.ID, session.BindingID)
+		if err != nil {
+			return UserRecord{}, err
+		}
+		if !active {
+			_ = s.store.Delete(ctx, token)
+			return UserRecord{}, domain.ErrAuthenticationRequired
+		}
 	}
 
 	return record, nil

@@ -3,7 +3,7 @@
 本目录是**逐接口的详细说明**：每个端点的方法、路径、权限、路径/查询参数、请求体字段、
 响应数据结构、错误码与边界行为。前端对接直接读这里。
 
-当前工作区基线（2026-12-04）为 78 个端点（74 业务、4 健康）及迁移 15。项目类型与生命周期见 [A04](A04-projects.md)，计划快照见 [A06](A06-plan-views.md)，附件授权见 [A07](A07-attachments.md)。
+当前工作区基线（2026-12-18）为 87 个端点（83 业务、4 健康）及迁移 18。项目类型与生命周期见 [A04](A04-projects.md)，计划快照见 [A06](A06-plan-views.md)，附件授权见 [A07](A07-attachments.md)。
 
 ## 怎么读
 
@@ -21,8 +21,8 @@
 
 | 文档 | 域 | 端点前缀 | 端点数 |
 | --- | --- | --- | --- |
-| [A01-auth.md](A01-auth.md) | Auth：注册、登录、登出、当前用户、邮箱重置 | `/api/v1/auth/*` | 6 |
-| [A02-users.md](A02-users.md) | Users：资料、管理员创建/列表/停用/重置密码、头像 | `/api/v1/users/*`、`/api/v1/me/avatar` | 9 |
+| [A01-auth.md](A01-auth.md) | Auth：注册、登录、登出、当前用户、邮箱重置、OpenAuth 登录与快登 | `/api/v1/auth/*` | 12 |
+| [A02-users.md](A02-users.md) | Users：资料、管理员创建/列表/停用/重置密码、头像、本人 OpenAuth 绑定 | `/api/v1/users/*`、`/api/v1/me/avatar` | 12 |
 | [A03-groups.md](A03-groups.md) | Groups：工作组目录、成员、加入/创建申请与审核、本人记录、所有权转移 | `/api/v1/groups/*`、`/api/v1/group-creation-requests/*`、`/api/v1/me/group-*-requests/query` | 18 |
 | [A04-projects.md](A04-projects.md) | Projects：项目、成员、归档、持有者转移 | `/api/v1/projects/*` | 9 |
 | [A05-tasks.md](A05-tasks.md) | Tasks：任务、成员、层级、幂等复制 | `/api/v1/tasks/*`、`/api/v1/projects/{project_id}/tasks` | 11 |
@@ -33,7 +33,7 @@
 | [A10-registration-requests.md](A10-registration-requests.md) | 注册申请审核（仅系统管理员） | `/api/v1/registration-requests/*` | 2 |
 | [A11-insights.md](A11-insights.md) | 数据概览、动态、周期报告及指标明细 | `/api/v1/insights/*` | 4 |
 
-合计 **74 个业务端点**，另有 4 个健康检查端点（见下）。
+合计 **83 个业务端点**，另有 4 个健康检查端点（见下）。
 
 > **当前覆盖范围**：头像、邮箱验证重置密码和本人附件管理均已交付。字段与错误码见本目录 A01–A11 及 S02；迁移与运行见 B02/B03，全局统筹见 [文档总览](../README.md)。
 > 调整接口时先改 S02，再改本目录对应 A0x，最后改代码。
@@ -82,7 +82,7 @@
 1. 逐接口内容以《S02》契约（已实测）为准，字段类型/必填/约束/错误码**回到代码核对**
    （路由注册、绑定结构、领域校验、错误码映射表）。
 2. 域文档顶部的"接口清单"必须与实际注册的路由**逐条一致**（方法 + 路径），
-   端点数与《B05-进度与验证记录.md》第 2 节登记的 74 个业务端点对齐。
+   端点数与 S02 及 B05 的 P10 验收记录对齐。
 3. 新增或修改端点时：**先改《S02》契约，再改这里，最后改代码**。
 
 ## 公共资源表示（字段名与语义的唯一出处）

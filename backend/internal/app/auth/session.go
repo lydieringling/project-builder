@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -20,11 +21,16 @@ import (
 // Cookie 不直接承载权限数据）。Cookie 中只有不可预测的随机令牌。
 const sessionKeyPrefix = "pb:session:"
 
+// 自治会话使用独立命名空间，旧版本回退后无法将其误作密码会话读取。
+const openAuthSessionTokenPrefix = "oa_"
+
 // Session 是会话状态。
 type Session struct {
 	SessionVersion int       `json:"session_version"`
 	Token          string    `json:"token"`
 	UserID         string    `json:"user_id"`
+	LoginMethod    string    `json:"login_method,omitempty"`
+	BindingID      string    `json:"binding_id,omitempty"`
 	CreatedAt      time.Time `json:"created_at"`
 	ExpiresAt      time.Time `json:"expires_at"`
 }
@@ -89,7 +95,12 @@ func (s *RedisSessionStore) now() time.Time {
 // Available 报告会话后端是否可用。
 func (s *RedisSessionStore) Available() bool { return s != nil && s.enabled }
 
-func (s *RedisSessionStore) key(token string) string { return sessionKeyPrefix + token }
+func (s *RedisSessionStore) key(token string) string {
+	if value, ok := strings.CutPrefix(token, openAuthSessionTokenPrefix); ok {
+		return "pb:openauth:session:" + value
+	}
+	return sessionKeyPrefix + token
+}
 
 // Save 写入会话。
 func (s *RedisSessionStore) Save(ctx context.Context, session Session) error {

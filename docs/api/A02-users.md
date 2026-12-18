@@ -20,8 +20,11 @@
 | 7 | `GET` | `/api/v1/users/{user_id}/avatar` | 对该用户资料可见 | 读取头像原图；无头像 404 `avatar_not_found` |
 | 8 | `POST` | `/api/v1/me/avatar` | 本人 | 上传/替换头像（multipart 字段 `file`） |
 | 9 | `DELETE` | `/api/v1/me/avatar` | 本人 | 删除头像；幂等 204 |
+| 10 | GET | `/api/v1/users/me/open-auth` | 本人 | 读取绑定 |
+| 11 | POST | `/api/v1/users/me/open-auth` | 本人 | 发起绑定 |
+| 12 | DELETE | `/api/v1/users/me/open-auth` | 本人 | 解除绑定 |
 
-本域 9 个端点**全部需要登录**（都不在会话网关白名单内）。
+本域端点**全部需要登录**（都不在会话网关白名单内）。
 `POST /api/v1/users` 的路径**不带尾部斜杠**：服务端关闭了自动重定向，`/api/v1/users/` 不会被纠正，
 而是直接按未命中路由返回 `404 resource_not_found`。
 
@@ -272,8 +275,7 @@
   → 已停用判定（`409`）→ 原子 CAS 写入（`409 version_conflict`）。
   权限在对象查询**之前**，因此该端点不会变成"账号是否存在"的探测接口。
 - 停用是**状态变更而非删除**：`users` 行保留，历史对象上的外键与操作记录完整保留。
-- 停用后该用户的**既有会话在下一次请求时立即失效**（会话有效性每次请求回读数据库），
-  无需会话失效广播；前端在收到 `401` 时应跳转登录页。
+- 停用递增该用户的会话代次。密码会话和 OpenAuth 会话在下一次请求时失效，重新启用后须重新登录。前端在收到 `401` 时应跳转登录页。
 - 停用用户不能重新登录：`POST /auth/login` 返回 `403 permission_denied`（见《A01》§2）。
 - 副作用：同一事务内写入一条 `disabled` 操作记录。**没有"启用"端点**，需要恢复时由管理员用 §2 的
   `PATCH` 把 `status` 改回 `active`（同样要求版本字段，同样受"至少一个启用中管理员"约束）。
@@ -660,3 +662,17 @@ ETag: "1761091200123456789"
 ## W5 补充（2026-10-22）
 
 管理员重置密码成功后吊销该用户全部会话并撤销未使用自助令牌。邮箱变更或停用也撤销未使用令牌。
+
+## 10. 本人 OpenAuth 绑定
+
+路径为 `/api/v1/users/me/open-auth`。目标成员取自当前会话，且须为启用状态。
+
+| 方法 | 请求 | 结果 |
+| --- | --- | --- |
+| GET | 无请求体 | `200`，`data.enabled`、`data.bound`，已绑定时有 `data.bound_at`、`issuer`、`subject` 和可选的 `display_name`，展示名按当前授权重读，不可用时只展示账号尾号和身份详情 |
+| POST | JSON `password` | `200`，验证当前本地密码并返回 `data.authorization_url`，用户回站后明确确认 |
+| DELETE | JSON `password` | `200`，验证当前本地密码后解除绑定，`data.session_ended` 表示是否同时结束发起操作的会话 |
+
+请求缺少有效业务会话返回 `401 authentication_required`，密码错误返回 `401 invalid_credentials`，欠缺平台条件时返回 `403 permission_denied`，绑定或事务冲突返回 `409 conflict`。
+
+确认绑定前复查原本地会话、成员状态、准入期限和绑定唯一性。同一成员及同一 `iss + sub` 各只允许一条有效绑定。冲突响应不得暴露其他成员。平台撤权保留绑定。已解绑后只可通过新的密码核验和平台认证重新绑定。绑定、解绑及最终结果由 Worklane 记录。 [回调和确认](A01-auth.md#6-openauth-普通登录和平台快登)

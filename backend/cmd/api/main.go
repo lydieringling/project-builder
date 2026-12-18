@@ -186,6 +186,7 @@ func run(previewProjects bool) error {
 		// 自助注册的操作记录：操作人就是新建的账号本身。
 		Audit: auditService,
 	})
+	authService.ConfigureOpenAuth(authStore, redisRaw, cfg)
 
 	// authHandler 同时承担两个角色：注册自身端点，以及为其他模块解析当前用户。
 	// 各业务模块只依赖 groups.ActorLoader 契约，不直接接触会话细节。

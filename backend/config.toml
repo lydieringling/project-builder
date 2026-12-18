@@ -125,3 +125,6 @@ enabled = true
 interval_seconds = 60
 reminder_batch_size = 100
 max_retries = 1
+[open_auth]
+enabled = false
+# 实验环境通过 OPEN_AUTH_* 环境变量提供登记配置和凭证。

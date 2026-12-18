@@ -35,6 +35,7 @@ import { useForm } from 'react-hook-form';
 import { useNavigate, useSearchParams } from 'react-router';
 import { z } from 'zod';
 import { toApiError } from '@/api/client';
+import { getOpenAuthConfig, openAuthLoginURL } from '@/api/openAuth';
 import AppBrand from '@/components/common/AppBrand';
 import { useAuthStore } from '@/stores/auth';
 import {
@@ -60,8 +61,17 @@ export default function LoginView() {
   const authError = useAuthStore((state) => state.error);
   const [submitError, setSubmitError] = React.useState<string | null>(null);
   const [remember, setRemember] = React.useState(true);
+  const [openAuthEnabled, setOpenAuthEnabled] = React.useState(false);
 
   const redirectTo = searchParams.get('redirect') ?? '/';
+
+  React.useEffect(() => {
+    const controller = new AbortController();
+    void getOpenAuthConfig(controller.signal).then((config) => {
+      if (!controller.signal.aborted) setOpenAuthEnabled(config.enabled);
+    }).catch(() => {});
+    return () => controller.abort();
+  }, []);
 
   const {
     register,
@@ -207,6 +217,12 @@ export default function LoginView() {
               登录
             </Button>
           </Box>
+
+          {openAuthEnabled && (
+            <Button href={openAuthLoginURL(redirectTo)} variant="outlined" fullWidth size="large">
+              使用 OpenAuth 登录
+            </Button>
+          )}
 
           <Stack
             direction="row"

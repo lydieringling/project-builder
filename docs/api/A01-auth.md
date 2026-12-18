@@ -3,7 +3,7 @@
 > 归属：**前后端共用**（`docs/api/`）。通用约定（基础路径 `/api/v1`、成功/错误信封、认证、分页、并发与幂等、限流、未知字段拒绝）见《S02-HTTP接口契约》§2，本文不重复。
 > 业务范围见《S01》，跨端规则见《S02》；本文定义各接口的请求与响应数据结构。
 
-> 公开用户结构包含 avatar_updated_at；头像见 A02。邮箱验证重置密码的 request/confirm 为当前契约，Auth 共 6 个端点，令牌、冷却和会话失效规则见本文对应章节。
+> 公开用户结构包含 avatar_updated_at，头像见 A02。邮箱验证重置密码的 request/confirm 沿用原契约。P10 的 OpenAuth 登录与快登见 §6。
 
 ## 接口清单
 
@@ -13,6 +13,14 @@
 | 2 | `POST` | `/api/v1/auth/login` | 无需登录 | 用用户名或邮箱换取会话 Cookie |
 | 3 | `POST` | `/api/v1/auth/logout` | 登录用户 | 撤销会话并清除 Cookie；幂等 |
 | 4 | `GET` | `/api/v1/auth/me` | 登录用户 | 返回当前会话对应的用户 |
+| 5 | `POST` | `/api/v1/auth/password-reset/request` | 无需登录 | 请求密码重置邮件 |
+| 6 | `POST` | `/api/v1/auth/password-reset/confirm` | 重置令牌 | 确认重置密码 |
+| 7 | GET | `/api/v1/auth/open-auth/config` | 公开 | 查询是否启用 |
+| 8 | GET | `/api/v1/auth/open-auth/start` | 浏览器 | 发起统一登录 |
+| 9 | GET | `/api/v1/auth/open-auth/launch` | 快登引用 | 发起平台快登 |
+| 10 | GET | `/api/v1/auth/open-auth/callback` | 认证事务 | 处理回调 |
+| 11 | GET | `/api/v1/auth/open-auth/confirm` | 待确认事务 | 读取确认信息 |
+| 12 | POST | `/api/v1/auth/open-auth/confirm` | 待确认事务 | 确认或取消 |
 
 本域特有的一点必须记住：`register` 与 `login` 在**会话网关白名单**内（无 Cookie 也能到达用例层），
 `logout` 与 `me` **不在**白名单内，因此必须携带会话 Cookie，缺失时由网关直接返回 `401`（不查 Redis）。
@@ -305,3 +313,24 @@ Set-Cookie: pb_session=; Path=/; Max-Age=-1; HttpOnly; SameSite=Lax
 | POST /auth/password-reset/confirm | `{token: string,new_password: string}` | 204 空响应 | 422 validation_error/password_reset_token_invalid；503 password_reset_unavailable |
 
 均无需登录，拒绝未知字段。邮箱按 trim/lower 归一化，只按邮箱查找。请求不返回账号存在性。GET 邮件链接不消费 token，必须 POST confirm。密码强度复用既有规则；强度不合格不消费 token。其余限额、吊销、审计与精确白名单见 S02「W5 邮箱重置密码契约」。
+
+## 6. OpenAuth 普通登录和平台快登
+
+以下路由位于 `/api/v1/auth/open-auth`。默认关闭实验。浏览器从 Worklane 获取能力及导航地址。OIDC 客户端秘密、应用凭证和令牌只由服务端处理。
+
+| 方法与路径 | 输入 | 用途 |
+| --- | --- | --- |
+| GET `/config` | 无 | `200`，`data.enabled` 表示入口是否启用 |
+| GET `/start` | 可选的站内 `return_to` | `303`，创建登录事务并重定向到 OIDC 授权 |
+| GET `/launch` | 平台发出的单一 `open_auth_launch` | `303`，创建独立的快登事务，以 `prompt=none` 及绑定该引用的 nonce 重定向 |
+| GET `/callback` | OIDC 回调的 `state` 及 `code` 或 `error` | `303`，校验并消费发起事务，服务端换码、核验身份并完成本次 Admit |
+| GET `/confirm` | 待确认的 `transaction` | `200`，`data.kind` 为 `bind`、`login` 或 `switch`。返回 `current_account`（匿名为空）、`issuer`、`subject` 和可选 `display_name`。登录和换号另含 `target_account` |
+| POST `/confirm` | JSON `transaction`、布尔值 `confirm` | `200`，一次性确认或取消，`data.return_to` 为站内导航地址 |
+
+回调进行授权码、S256 校验和固定 issuer 的 ID token 校验，向本登记的 `/v2/application/admissions` 显式提交 `session_policy=autonomous`。收到结果后核对登记、策略、issuer、sub 和期限。普通登录和快登均只查已有绑定。 未绑定时进入失败页，保留原有效会话，不自动注册、提交申请或创建绑定。
+
+绑定和普通登录一律确认，快登仅在切换账号时确认。需要确认时，浏览器进入 `/auth/open-auth?transaction=…`。该页面显示本次操作并待用户明确确认。提交时复查当前会话、业务账号状态、绑定及事务有效期。平台授权取消、认证失败和服务不可用分别回到 `/auth/open-auth` 的 `result=cancelled`、`failed` 或 `unavailable`。失败或取消保留此前有效的 Worklane 会话。统一登录成功时使用业务会话 Cookie，受保护接口 `GET /api/v1/auth/me` 返回该 Worklane 用户。
+
+普通登录可在匿名状态确认，确认前不签发业务会话。绑定和切换要求原有效会话。事务过期、已消费或操作冲突时返回 `409 conflict`。配置关闭、登记不符或身份、账号拒绝时使用 `403 permission_denied`，浏览器导航端点通过结果页呈现同类失败。
+
+配置探测和开始认证须核对有效凭证下的活动登记 ID 及 `autonomous` 策略。实验关闭、配置不全或在线核对失败时隐藏新入口。已发起的事务由回调校验。业务会话继续受 Worklane 本地期限、账号状态和绑定校验约束。Worklane 日志只记录本地请求标识、操作、结果和可用的 `open_auth_request_id`。绑定管理与解绑条件见 [A02](A02-users.md#10-本人-openauth-绑定)。

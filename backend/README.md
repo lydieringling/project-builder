@@ -15,7 +15,7 @@ Worklane（Work Items & Layered Timelines）的服务端，使用 **Go 1.26 + Gi
 
 **四个阶段已全部完成并经真实依赖验证**：地基 + Auth、Groups / Projects / Tasks、Users、Plan Views、Attachments、Reminders、Audit，以及交付收口（端到端验收、备份恢复演练、部署核对）。
 
-> 当前工作区基线（2026-12-04）为迁移 **15**、HTTP **78** 个端点（业务 74、健康检查 4）。自动开始与自动归档的配置和预览见 B03，真实依赖验收见 B05。
+> 当前工作区基线（2026-12-18）为迁移 **18**、HTTP **87** 个端点（业务 83、健康检查 4）。自动开始与自动归档的配置和预览见 B03，真实依赖验收见 B05。
 
 | 能力 | 状态 |
 | --- | --- |
@@ -23,7 +23,7 @@ Worklane（Work Items & Layered Timelines）的服务端，使用 **Go 1.26 + Gi
 | `platform`：PostgreSQL(pgxpool)、Redis、可注入时钟、UUIDv7/安全令牌、Argon2id、对象存储、SMTP、request id 传递 | ✅ 已实现 |
 | `domain`：错误类型体系、用户规则、时间与逾期规则、权限基线、审计枚举与脱敏 | ✅ 已实现 |
 | `httpapi`：requestID、访问日志、panic 恢复、CORS、会话网关、全局限流、统一信封、错误映射、健康检查 | ✅ 已实现 |
-| 迁移 `000001_init`（9 张表、CHECK、部分唯一索引、外键删除行为）+ `000002`–`000015`（回退数据边界见 B02） | ✅ 已实现（head `15`） |
+| 迁移 `000001_init`（9 张表、CHECK、部分唯一索引、外键删除行为）+ `000002`–`000018`（回退数据边界见 B02） | ✅ 已实现（head `18`） |
 | Auth：注册、登录、登出、当前用户（Argon2id + Redis 会话 + HttpOnly Cookie） | ✅ 已实现 |
 | Groups / Projects / Tasks | ✅ 已实现。工作组申请及审核，两种项目的层级状态汇总、自动开始、自动归档与手工恢复 |
 | Users：资料查询/更新、管理员停用、管理员创建/列表/重置密码、按用户时区计算"今天" | ✅ 已实现（第三阶段） |
@@ -32,7 +32,9 @@ Worklane（Work Items & Layered Timelines）的服务端，使用 **Go 1.26 + Gi
 | Reminders：五种提醒、周期派发、幂等去重、失败原因与重试（3 个端点） | ✅ 已实现（第三阶段） |
 | Audit：操作记录（**与业务同事务写入**，仅系统管理员可查，`GET /api/v1/audit`） | ✅ 已实现（第三阶段，2026-10-12） |
 
-已注册端点共 **78 个**（Health 4 / Auth 6 / Users 9 / Groups 18 / Projects 9 / Tasks 11 / Plan Views 3 / Attachments 8 / Reminders 3 / Audit 1 / Registration Requests 2 / Insights 4）。
+OpenAuth 统一登录与本人绑定默认关闭。可选的 `cmd/member-sync` 独立运行，无新增业务端点。见 [架构](docs/B01-Go服务端架构设计.md) 和 [配置与回退](docs/B03-配置与运行.md)。
+
+已注册端点共 **87 个**（Health 4 / Auth 12 / Users 12 / Groups 18 / Projects 9 / Tasks 11 / Plan Views 3 / Attachments 8 / Reminders 3 / Audit 1 / Registration Requests 2 / Insights 4）。
 
 最近的完整本地验收见 B05。P05 实现 0c986a7 已于 2026-11-06 经 93d1509 合并 main，原阶段验收仍保留在 B05。
 

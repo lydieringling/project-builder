@@ -46,6 +46,7 @@ export const router = createBrowserRouter([
       { path: '/register', element: <RegisterView /> },
       { path: '/forgot-password', element: page(() => import('@/views/auth/PasswordResetView')) },
       { path: '/reset-password', element: page(() => import('@/views/auth/ResetPasswordView')) },
+      { path: '/auth/open-auth', element: page(() => import('@/views/auth/OpenAuthResultView')) },
     ],
   },
   {

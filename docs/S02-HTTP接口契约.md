@@ -13,7 +13,7 @@
   两者冲突时：**约定**以本文档为准，**字段与结构**以 api/ 的实测为准，冲突即缺陷、应修文档。
 - 容易做错的契约加强项在 §5 汇总（"项"列写 `A0x` 表示该条对应 api/ 里的域文档）。
 
-> 当前工作区基线（2026-12-04）为 74 个业务端点和 4 个健康端点，迁移版本为 15。字段和错误码以本文及 A01–A11 为准。 [文档总览](README.md)
+> 当前工作区基线（2026-12-18）为 83 个业务端点和 4 个健康端点，迁移版本为 18。字段和错误码以本文及 A01–A11 为准。 [文档总览](README.md)
 
 ## 2. 公共约定
 
@@ -54,8 +54,7 @@
 - 登录成功后使用 **HttpOnly** 会话 Cookie；会话数据存放 Redis，Cookie 不直接承载权限数据。
 - Cookie 属性：`HttpOnly`、`SameSite=Lax`、`Path=/`；`Secure` 由 `security.secure_cookies` 控制，
   生产环境必须为 `true`。
-- Cookie 值是不可预测的 64 字符十六进制随机令牌（256 位熵），**不是** UUID。
-  会话令牌不使用 UUIDv7（可预测），见《B01-Go服务端架构设计.md》引用的全局约定 4.2。
+- 密码会话 Cookie 值为不可预测的 64 字符十六进制随机令牌（256 位熵）。OpenAuth 会话使用相同熵的令牌和独立的 `oa_` 前缀与 Redis 命名空间，旧版服务只识别原有密码会话。
 - 未登录返回 `401 Unauthorized`；无权访问返回 `403 Forbidden`。
 
 **两层校验**（必须理解，否则会误判行为）：
@@ -69,6 +68,10 @@
 
 - 用户被停用后，其既有会话立即失效（无需会话失效广播）。
 - 用户角色变更立即生效。
+
+成员订阅由独立进程消费平台接口，Worklane 无对应 HTTP 读取入口。业务请求的操作者始终是本地用户。登录与本人绑定契约见 [A01](api/A01-auth.md)、[A02](api/A02-users.md)。
+
+OpenAuth 配置探测、登录启动、快登、回调和确认可在没有 Worklane Cookie 的情况下到达认证处理器。确认受一次性短时事务和发起时的浏览器及会话指纹约束。普通登录允许匿名核对，换号、绑定和解绑须验证当前 Worklane 会话。统一登录成功后用相同属性的 HttpOnly Cookie 下发业务会话，Redis 记录登录来源及绑定标识。采用 OpenAuth 的会话每次请求复查本地绑定和用户状态。 [认证流程](api/A01-auth.md#6-openauth-普通登录和平台快登) · [本人绑定](api/A02-users.md#10-本人-openauth-绑定)
 
 ### 2.3 成功响应
 
@@ -294,8 +297,8 @@ RETURNING id, updated_at;
 | 域 | 端点数 | 逐接口明细 |
 | --- | --- | --- |
 | Health | 4 | [api/README.md](api/README.md) 的"健康检查"一节 |
-| Auth | 6 | [api/A01-auth.md](api/A01-auth.md) |
-| Users | 9 | [api/A02-users.md](api/A02-users.md) |
+| Auth | 12 | [api/A01-auth.md](api/A01-auth.md) |
+| Users | 12 | [api/A02-users.md](api/A02-users.md) |
 | Groups | 18 | [api/A03-groups.md](api/A03-groups.md) |
 | Projects | 9 | [api/A04-projects.md](api/A04-projects.md) |
 | Tasks | 11 | [api/A05-tasks.md](api/A05-tasks.md) |
@@ -306,7 +309,7 @@ RETURNING id, updated_at;
 | Registration Requests | 2 | [api/A10-registration-requests.md](api/A10-registration-requests.md) |
 | Insights | 4 | [api/A11-insights.md](api/A11-insights.md) |
 
-合计 **74 个业务端点** + 4 个健康检查端点（共 78）。业务端点一律以 `/api/v1` 为前缀；
+合计 **83 个业务端点** + 4 个健康检查端点（共 87）。业务端点一律以 `/api/v1` 为前缀；
 根级 `/healthz` 供容器/反向代理使用（无版本前缀）。
 
 ## 4. 写接口处理顺序
@@ -427,7 +430,7 @@ A03 §14–§18 新增五个端点。所有有效登录用户可提交、查询�
 
 ## 8. Insights 只读投影（P04，现行）
 
-新增 `GET /api/v1/insights/overview|reports|activity|report-items`，精确路由与字段以 [A11](api/A11-insights.md) 为准；当前78端点（74业务+4健康）。统一data信封、登录与错误规则继续适用；无写入版本或幂等键。
+新增 `GET /api/v1/insights/overview|reports|activity|report-items`，精确路由与字段以 [A11](api/A11-insights.md) 为准。统一data信封、登录与错误规则继续适用；无写入版本或幂等键。
 
 四个端点共用查询白名单，未知/重复参数拒绝。报告以观察时区自然日形成半开UTC区间，as_of不能在未来，当前权限始终重新收敛。报告/概览整体返回不分页；动态/指标明细使用data内的items/next_cursor，cursor是偏移字符串，不是通用pagination或签名快照。日期范围校验实际返回400 invalid_request，fields指出字段。
 

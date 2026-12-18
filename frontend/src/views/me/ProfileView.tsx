@@ -9,6 +9,7 @@
  */
 
 import * as React from 'react';
+import OpenAuthBindingCard from './OpenAuthBindingCard';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
@@ -440,6 +441,7 @@ export default function ProfileView() {
           </Grid>
         </Grid>
       )}
+      {user && <OpenAuthBindingCard key={user.id} />}
       {avatarFile && <React.Suspense fallback={<CircularProgress size={24} aria-label="正在准备裁剪" />}>
         <AvatarCropDialog file={avatarFile} busy={avatarBusy} error={avatarError}
           onCancel={() => { setAvatarFile(null); setAvatarError(null); }} onSave={handleSaveAvatar} />

@@ -41,6 +41,7 @@ type Config struct {
 	Mail       MailConfig      `toml:"mail"`
 	Storage    StorageConfig   `toml:"storage"`
 	Security   SecurityConfig  `toml:"security"`
+	OpenAuth   OpenAuthConfig  `toml:"open_auth"`
 	RateLimit  RateLimitConfig `toml:"ratelimit"`
 	Scheduler  SchedulerConfig `toml:"scheduler"`
 	Projects   ProjectsConfig  `toml:"projects"`
@@ -524,6 +525,14 @@ func int64Setter(dst func(c *Config) *int64) func(*Config, string) error {
 // envBindings 是环境变量绑定表。新增配置项必须在此登记，否则无法通过环境变量覆盖。
 func envBindings() []envBinding {
 	return []envBinding{
+		{"OPEN_AUTH_ENABLED", boolSetter(func(c *Config) *bool { return &c.OpenAuth.Enabled })},
+		{"OPEN_AUTH_ISSUER", stringSetter(func(c *Config) *string { return &c.OpenAuth.Issuer })},
+		{"OPEN_AUTH_CLIENT_ID", stringSetter(func(c *Config) *string { return &c.OpenAuth.ClientID })},
+		{"OPEN_AUTH_CLIENT_SECRET", stringSetter(func(c *Config) *string { return &c.OpenAuth.ClientSecret })},
+		{"OPEN_AUTH_REGISTRATION_ID", stringSetter(func(c *Config) *string { return &c.OpenAuth.RegistrationID })},
+		{"OPEN_AUTH_APPLICATION_CREDENTIAL", stringSetter(func(c *Config) *string { return &c.OpenAuth.ApplicationCredential })},
+		{"OPEN_AUTH_CALLBACK_URL", stringSetter(func(c *Config) *string { return &c.OpenAuth.CallbackURL })},
+		{"OPEN_AUTH_FLOW_EPOCH", stringSetter(func(c *Config) *string { return &c.OpenAuth.FlowEpoch })},
 		{"SECURITY_PASSWORD_RESET_ENABLED", boolSetter(func(c *Config) *bool { return &c.Security.PasswordResetEnabled })},
 		{"SECURITY_PASSWORD_RESET_TOKEN_TTL_SECONDS", intSetter(func(c *Config) *int { return &c.Security.PasswordResetTokenTTLSeconds })},
 		{"SECURITY_PASSWORD_RESET_COOLDOWN_SECONDS", intSetter(func(c *Config) *int { return &c.Security.PasswordResetCooldownSeconds })},
@@ -623,8 +632,38 @@ func envBindings() []envBinding {
 //	configPath 为空时使用 DefaultConfigFile；文件不存在不算错误（纯环境变量部署）。
 //	envFilePath 为空时不读取 .env。
 func Load(configPath, envFilePath string) (Config, error) {
-	cfg := defaultConfig()
+	cfg, err := loadSettings(configPath, envFilePath)
+	if err != nil {
+		return Config{}, err
+	}
+	if err := cfg.validate(); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
 
+// LoadMemberSync shares the file and environment precedence, but the worker
+// never serves HTTP or uses API session secrets, cookies or Redis.
+func LoadMemberSync(configPath, envFilePath string) (Config, error) {
+	cfg, err := loadSettings(configPath, envFilePath)
+	if err != nil {
+		return Config{}, err
+	}
+	if cfg.Env != EnvDevelopment && cfg.Env != EnvTest && cfg.Env != EnvProduction {
+		return Config{}, errors.New("invalid APP_ENV")
+	}
+	if _, ok := cfg.OpenAuth.MemberEndpoint(!IsProduction(cfg.Env)); !ok {
+		return Config{}, errors.New("invalid member endpoint")
+	}
+	db := cfg.Database
+	if strings.TrimSpace(db.URL) == "" && (db.Port < 1 || db.Port > 65535 || strings.TrimSpace(db.Name) == "" || strings.TrimSpace(db.User) == "" || strings.TrimSpace(db.Host) == "") {
+		return Config{}, errors.New("invalid database settings")
+	}
+	return cfg, nil
+}
+
+func loadSettings(configPath, envFilePath string) (Config, error) {
+	cfg := defaultConfig()
 	if configPath == "" {
 		configPath = DefaultConfigFile
 	}
@@ -653,9 +692,6 @@ func Load(configPath, envFilePath string) (Config, error) {
 	}
 
 	cfg.Env = resolveEnv()
-	if err := cfg.validate(); err != nil {
-		return Config{}, err
-	}
 	return cfg, nil
 }
 
@@ -1030,6 +1066,7 @@ func (c Config) Summary() []any {
 		slog.String("session_secret", describeSecret(c.Security.SessionSecret)),
 		slog.Bool("secure_cookies", c.Security.SecureCookies),
 		slog.Int("session_ttl_seconds", c.Security.SessionTTLSeconds),
+		slog.Bool("open_auth_requested", c.OpenAuth.Enabled),
 		// 引导管理员：用户名不是敏感值，输出它便于运维确认初始化对象；
 		// 密码只报告是否已配置。
 		slog.Bool("bootstrap_admin_enabled", c.Security.BootstrapAdminEnabled()),

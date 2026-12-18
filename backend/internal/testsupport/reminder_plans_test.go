@@ -490,6 +490,10 @@ func TestP02LegacyUpgradeAndRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = migrator.Up(); migrator.Close() }()
+	latest, dirty, err := migrator.Version()
+	if err != nil || dirty {
+		t.Fatal(latest, dirty, err)
+	}
 	// Exercise the real previous schema with historical evidence, not a mock migration.
 	if err = migrateToVersion(migrator, 10); err != nil {
 		t.Fatal(err)
@@ -540,7 +544,7 @@ func TestP02LegacyUpgradeAndRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	version, dirty, err := migrator.Version()
-	if err != nil || version != 16 || dirty {
+	if err != nil || version != latest || dirty {
 		t.Fatal(version, dirty, err)
 	}
 }

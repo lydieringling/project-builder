@@ -53,6 +53,10 @@ func (g *SessionGateway) IsPublic(path string) bool {
 	if path == "/auth/password-reset/request" || path == "/auth/password-reset/confirm" {
 		return true
 	}
+	switch path {
+	case "/auth/open-auth/config", "/auth/open-auth/start", "/auth/open-auth/launch", "/auth/open-auth/callback", "/auth/open-auth/confirm":
+		return true
+	}
 	for _, prefix := range g.publicPrefixes {
 		if path == prefix || strings.HasPrefix(path, prefix+"/") {
 			return true

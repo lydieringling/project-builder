@@ -262,6 +262,7 @@ func (r *Repository) updateProfile(ctx context.Context, db apperr.Querier, param
 		       timezone         = COALESCE($5, timezone),
 		       reminder_enabled = COALESCE($6, reminder_enabled),
 		       status           = COALESCE($7, status),
+		       session_version  = session_version + CASE WHEN $7 = 'disabled' AND status <> 'disabled' THEN 1 ELSE 0 END,
 		       system_role      = COALESCE($8, system_role),
 		       updated_at       = now()
 		 WHERE id = $1 AND updated_at = $2
